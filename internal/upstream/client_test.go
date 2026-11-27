@@ -1,15 +1,19 @@
 package upstream_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -689,4 +693,249 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+func TestPlainM3UClientAndParser(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/plain.m3u")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	// Prepend UTF-8 BOM and convert LF to CRLF.
+	crlfFixture := "\uFEFF" + strings.ReplaceAll(strings.ReplaceAll(string(fixture), "\r\n", "\n"), "\n", "\r\n")
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path != "/fakeuser/fakepass/playlist.m3u8" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
+		_, _ = io.WriteString(w, crlfFixture)
+	}))
+	defer srv.Close()
+
+	var logBuf bytes.Buffer
+	lg := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	list := catalog.List{
+		ID:          10,
+		Name:        "Plain",
+		Kind:        catalog.ListM3U,
+		PlaylistURL: srv.URL + "/fakeuser/fakepass/playlist.m3u8",
+		MaxConns:    0, // defaults to 1 in AccountInfo
+		Enabled:     true,
+	}
+	c := upstream.New(list, upstream.Options{Logger: lg})
+
+	// AccountInfo makes no network call.
+	info, err := c.AccountInfo(context.Background())
+	if err != nil {
+		t.Fatalf("AccountInfo: %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("AccountInfo made %d HTTP requests, want 0", hits.Load())
+	}
+	if info.Status != "Active" || info.MaxConnections != 1 {
+		t.Fatalf("AccountInfo = %+v, want Active / MaxConnections=1", info)
+	}
+
+	// Unsupported Xtream API calls return ErrNotSupported.
+	if _, _, err := c.SeriesInfo(context.Background(), "1"); !errors.Is(err, upstream.ErrNotSupported) {
+		t.Fatalf("SeriesInfo = %v, want ErrNotSupported", err)
+	}
+	if _, err := c.VODInfo(context.Background(), "1"); !errors.Is(err, upstream.ErrNotSupported) {
+		t.Fatalf("VODInfo = %v, want ErrNotSupported", err)
+	}
+	if _, err := c.ShortEPG(context.Background(), "1", 4); !errors.Is(err, upstream.ErrNotSupported) {
+		t.Fatalf("ShortEPG = %v, want ErrNotSupported", err)
+	}
+	if _, err := c.XMLTV(context.Background()); !errors.Is(err, upstream.ErrNotSupported) {
+		t.Fatalf("XMLTV without EPGURL = %v, want ErrNotSupported", err)
+	}
+
+	snap1, err := c.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if got := c.PlaylistEPGURL(); got != "http://epg.example.invalid/guide.xml.gz" {
+		t.Fatalf("PlaylistEPGURL = %q, want http://epg.example.invalid/guide.xml.gz", got)
+	}
+	if !strings.Contains(logBuf.String(), "discarded=2") {
+		t.Fatalf("expected log of 2 discarded HLS entries, got: %s", logBuf.String())
+	}
+
+	// SnapshotFromM3U equals Snapshot and yields identical stable IDs.
+	snap2, err := c.SnapshotFromM3U(context.Background())
+	if err != nil {
+		t.Fatalf("SnapshotFromM3U: %v", err)
+	}
+	if len(snap1.Streams) != len(snap2.Streams) || len(snap1.Categories) != len(snap2.Categories) {
+		t.Fatalf("Snapshot vs SnapshotFromM3U mismatch")
+	}
+	for i := range snap1.Streams {
+		if snap1.Streams[i].UpstreamID != snap2.Streams[i].UpstreamID {
+			t.Fatalf("stream %d ID changed across parses: %q vs %q", i, snap1.Streams[i].UpstreamID, snap2.Streams[i].UpstreamID)
+		}
+	}
+
+	// Series slice must be empty (/series/ entries become movies).
+	if len(snap1.Series) != 0 {
+		t.Fatalf("expected 0 series in plain M3U snapshot, got %d", len(snap1.Series))
+	}
+
+	// Categories: Nazionali (live), Senza categoria (live), Cinema (movie), Serie TV (movie).
+	wantCats := []catalog.SnapCategory{
+		{Kind: catalog.KindLive, UpstreamID: "Nazionali", Name: "Nazionali"},
+		{Kind: catalog.KindLive, UpstreamID: "Senza categoria", Name: "Senza categoria"},
+		{Kind: catalog.KindMovie, UpstreamID: "Cinema", Name: "Cinema"},
+		{Kind: catalog.KindMovie, UpstreamID: "Serie TV", Name: "Serie TV"},
+	}
+	if len(snap1.Categories) != len(wantCats) {
+		t.Fatalf("categories = %+v, want %+v", snap1.Categories, wantCats)
+	}
+	for i, wc := range wantCats {
+		if snap1.Categories[i] != wc {
+			t.Fatalf("category[%d] = %+v, want %+v", i, snap1.Categories[i], wc)
+		}
+	}
+
+	// 5 kept streams: 2 live (duplicate skipped, 2 HLS skipped) + 3 movies (path /movie/, ext .mkv, path /series/).
+	if len(snap1.Streams) != 5 {
+		t.Fatalf("streams count = %d (%+v), want 5", len(snap1.Streams), snap1.Streams)
+	}
+
+	seenIDs := map[string]bool{}
+	for _, st := range snap1.Streams {
+		if len(st.UpstreamID) != 16 {
+			t.Fatalf("stream %q UpstreamID %q len = %d, want 16", st.Name, st.UpstreamID, len(st.UpstreamID))
+		}
+		if seenIDs[st.UpstreamID] {
+			t.Fatalf("duplicate UpstreamID %q", st.UpstreamID)
+		}
+		seenIDs[st.UpstreamID] = true
+		if st.SourceURL == "" {
+			t.Fatalf("stream %q missing SourceURL", st.Name)
+		}
+	}
+
+	// Verify individual stream classification and attributes.
+	if s := snap1.Streams[0]; s.Kind != catalog.KindLive || s.Name != "Rai 1 HD" || s.EPGChannelID != "rai1.it" || s.ContainerExt != "ts" || s.CategoryUpstreamID != "Nazionali" {
+		t.Fatalf("stream[0] = %+v", s)
+	}
+	if s := snap1.Streams[1]; s.Kind != catalog.KindLive || s.Name != "Rai 2 Senza Gruppo" || s.ContainerExt != "ts" || s.CategoryUpstreamID != "Senza categoria" {
+		t.Fatalf("stream[1] = %+v", s)
+	}
+	if s := snap1.Streams[2]; s.Kind != catalog.KindMovie || s.Name != "Film Da Path" || s.ContainerExt != "mp4" || s.CategoryUpstreamID != "Cinema" {
+		t.Fatalf("stream[2] = %+v", s)
+	}
+	if s := snap1.Streams[3]; s.Kind != catalog.KindMovie || s.Name != "Film Da Estensione" || s.ContainerExt != "mkv" || s.CategoryUpstreamID != "Cinema" {
+		t.Fatalf("stream[3] = %+v", s)
+	}
+	if s := snap1.Streams[4]; s.Kind != catalog.KindMovie || s.Name != "Serie S01E01" || s.ContainerExt != "avi" || s.CategoryUpstreamID != "Serie TV" {
+		t.Fatalf("stream[4] (/series/ as movie) = %+v", s)
+	}
+
+	// Also verify .mov and .m4v extensions classify as movies and x-tvg-url header works.
+	extraM3U := "#EXTM3U x-tvg-url=\"http://epg2.example.invalid/tv.xml\"\n" +
+		"#EXTINF:-1,Clip MOV\nhttp://files.example.invalid/v/clip.mov\n" +
+		"#EXTINF:-1,Clip M4V\nhttp://files.example.invalid/v/clip.m4v\n"
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, extraM3U)
+	}))
+	defer srv2.Close()
+
+	c2 := upstream.New(catalog.List{Kind: catalog.ListM3U, PlaylistURL: srv2.URL + "/list.m3u", MaxConns: 3}, upstream.Options{})
+	info2, _ := c2.AccountInfo(context.Background())
+	if info2.MaxConnections != 3 {
+		t.Fatalf("MaxConnections = %d, want 3", info2.MaxConnections)
+	}
+	snapExtra, err := c2.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot extra: %v", err)
+	}
+	if c2.PlaylistEPGURL() != "http://epg2.example.invalid/tv.xml" {
+		t.Fatalf("x-tvg-url = %q", c2.PlaylistEPGURL())
+	}
+	if len(snapExtra.Streams) != 2 || snapExtra.Streams[0].Kind != catalog.KindMovie || snapExtra.Streams[1].Kind != catalog.KindMovie {
+		t.Fatalf("unexpected .mov/.m4v classification: %+v", snapExtra.Streams)
+	}
+}
+
+func TestPlainM3UXMLTVGzipAndOpenURL(t *testing.T) {
+	const xmlBody = `<?xml version="1.0" encoding="UTF-8"?><tv><channel id="rai1.it"><display-name>Rai 1</display-name></channel></tv>`
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, _ = gzw.Write([]byte(xmlBody))
+	_ = gzw.Close()
+	gzBytes := gzBuf.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/guide.xml.gz":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(gzBytes)
+		case "/guide-ce.xml":
+			w.Header().Set("Content-Type", "application/xml")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(gzBytes)
+		case "/redirect/fakeuser/fakepass/film.mp4":
+			http.Redirect(w, r, "/media/film.mp4", http.StatusFound)
+		case "/media/film.mp4":
+			if r.Header.Get("Range") == "bytes=10-19" {
+				w.Header().Set("Content-Type", "video/mp4")
+				w.Header().Set("Accept-Ranges", "bytes")
+				w.Header().Set("Content-Range", "bytes 10-19/100")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write([]byte("0123456789"))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/fakeuser/fakepass/secret.ts":
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	for _, path := range []string{"/guide.xml.gz", "/guide-ce.xml"} {
+		c := upstream.New(catalog.List{
+			Kind:        catalog.ListM3U,
+			PlaylistURL: srv.URL + "/list.m3u",
+			EPGURL:      srv.URL + path,
+		}, upstream.Options{})
+		rc, err := c.XMLTV(context.Background())
+		if err != nil {
+			t.Fatalf("XMLTV(%s): %v", path, err)
+		}
+		got, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatalf("read XMLTV(%s): %v", path, err)
+		}
+		if string(got) != xmlBody {
+			t.Fatalf("XMLTV(%s) = %q, want %q", path, got, xmlBody)
+		}
+	}
+
+	// OpenURL follows redirects, forwards Range, and redacts credentials in errors.
+	c := upstream.New(catalog.List{Kind: catalog.ListM3U, PlaylistURL: srv.URL + "/list.m3u"}, upstream.Options{})
+	sr, err := c.OpenURL(context.Background(), srv.URL+"/redirect/fakeuser/fakepass/film.mp4", "bytes=10-19")
+	if err != nil {
+		t.Fatalf("OpenURL: %v", err)
+	}
+	data, _ := io.ReadAll(sr.Body)
+	_ = sr.Body.Close()
+	if sr.StatusCode != http.StatusPartialContent || string(data) != "0123456789" {
+		t.Fatalf("OpenURL status=%d body=%q", sr.StatusCode, data)
+	}
+
+	_, err = c.OpenURL(context.Background(), srv.URL+"/fakeuser/fakepass/secret.ts", "")
+	if !errors.Is(err, upstream.ErrAuth) {
+		t.Fatalf("OpenURL 401 = %v, want ErrAuth", err)
+	}
+	if strings.Contains(err.Error(), "fakeuser") || strings.Contains(err.Error(), "fakepass") {
+		t.Fatalf("OpenURL error leaked credentials: %v", err)
+	}
 }

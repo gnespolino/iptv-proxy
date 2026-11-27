@@ -26,7 +26,7 @@ type dbRow struct {
 
 func (c *Cache) loadRows(ctx context.Context) ([]dbRow, error) {
 	rows, err := c.db.QueryContext(ctx, `
-		SELECT key, list_id, kind, upstream_id, ext, title,
+		SELECT key, list_id, kind, upstream_id, ext, title, source_url,
 		       size, content_type, chunks, downloaded, complete,
 		       last_access, pinned, expires_at, prefetched, watched_ns, queue_order
 		FROM vod_cache
@@ -50,7 +50,7 @@ func (c *Cache) loadRows(ctx context.Context) ([]dbRow, error) {
 			watchedNs  int64
 		)
 		if err := rows.Scan(
-			&r.item.Key, &listID, &kind, &r.item.UpstreamID, &r.item.Ext, &r.item.Title,
+			&r.item.Key, &listID, &kind, &r.item.UpstreamID, &r.item.Ext, &r.item.Title, &r.item.SourceURL,
 			&r.size, &r.contentType, &r.chunks, &r.downloaded, &complete,
 			&lastAccess, &pinned, &expiresAt, &prefetched, &watchedNs, &r.queueOrder,
 		); err != nil {
@@ -88,16 +88,17 @@ func (c *Cache) saveRow(ctx context.Context, r dbRow) error {
 	}
 	_, err := c.db.ExecContext(ctx, `
 		INSERT INTO vod_cache (
-			key, list_id, kind, upstream_id, ext, title,
+			key, list_id, kind, upstream_id, ext, title, source_url,
 			size, content_type, chunks, downloaded, complete,
 			last_access, pinned, expires_at, prefetched, watched_ns, queue_order
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET
 			list_id = excluded.list_id,
 			kind = excluded.kind,
 			upstream_id = excluded.upstream_id,
 			ext = excluded.ext,
 			title = excluded.title,
+			source_url = excluded.source_url,
 			size = excluded.size,
 			content_type = excluded.content_type,
 			chunks = excluded.chunks,
@@ -110,7 +111,7 @@ func (c *Cache) saveRow(ctx context.Context, r dbRow) error {
 			watched_ns = excluded.watched_ns,
 			queue_order = excluded.queue_order
 	`,
-		r.item.Key, int64(r.item.ListID), string(r.item.Kind), r.item.UpstreamID, r.item.Ext, r.item.Title,
+		r.item.Key, int64(r.item.ListID), string(r.item.Kind), r.item.UpstreamID, r.item.Ext, r.item.Title, r.item.SourceURL,
 		r.size, r.contentType, r.chunks, r.downloaded, boolToInt(r.complete),
 		lastAcc, boolToInt(r.pinned), exp, boolToInt(r.prefetched), int64(r.watched), r.queueOrder,
 	)

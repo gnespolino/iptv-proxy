@@ -129,6 +129,9 @@ func (c *Cache) Serve(w http.ResponseWriter, r *http.Request, it Item, client st
 		if it.Ext != "" && e.item.Ext == "" {
 			e.item.Ext = it.Ext
 		}
+		if it.SourceURL != "" {
+			e.item.SourceURL = it.SourceURL
+		}
 	}
 
 	rs := &readerState{waiting: true}

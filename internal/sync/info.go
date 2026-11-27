@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
+	"github.com/gnespolino/iptv-proxy/internal/upstream"
 )
 
 type seriesInfoResult struct {
@@ -66,7 +67,7 @@ func (s *Syncer) SeriesInfo(ctx context.Context, seriesID int64) ([]catalog.Epis
 		up := s.opt.Factory(l)
 		snapEps, raw, upErr := up.SeriesInfo(ctx, se.UpstreamID)
 		if upErr != nil {
-			if found {
+			if found && !errors.Is(upErr, upstream.ErrNotSupported) {
 				s.opt.Logger.Warn("upstream series info failed, serving stale cache",
 					slog.Int64("series_id", seriesID),
 					slog.Int64("list_id", int64(l.ID)),
@@ -129,7 +130,7 @@ func (s *Syncer) VODInfo(ctx context.Context, streamID int64) (json.RawMessage, 
 		up := s.opt.Factory(l)
 		raw, upErr := up.VODInfo(ctx, st.UpstreamID)
 		if upErr != nil {
-			if found {
+			if found && !errors.Is(upErr, upstream.ErrNotSupported) {
 				s.opt.Logger.Warn("upstream vod info failed, serving stale cache",
 					slog.Int64("stream_id", streamID),
 					slog.Int64("list_id", int64(l.ID)),

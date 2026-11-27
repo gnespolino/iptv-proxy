@@ -1036,3 +1036,111 @@ func BenchmarkApplySnapshot(b *testing.B) {
 		}
 	})
 }
+
+func TestM3UListAndStreamSourceURL(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// Zero-value Kind defaults to ListXtream.
+	xtID := createTestList(t, st, "XtreamDefault")
+	xt, err := st.GetList(ctx, xtID)
+	if err != nil {
+		t.Fatalf("GetList xtream: %v", err)
+	}
+	if xt.Kind != catalog.ListXtream {
+		t.Fatalf("Kind = %q, want %q", xt.Kind, catalog.ListXtream)
+	}
+
+	m3uID, err := st.CreateList(ctx, catalog.List{
+		Name:        "PlainM3U",
+		Kind:        catalog.ListM3U,
+		PlaylistURL: "http://playlist.example.invalid/fakeuser/fakepass/list.m3u8",
+		MaxConns:    1,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("CreateList M3U: %v", err)
+	}
+
+	got, err := st.GetList(ctx, m3uID)
+	if err != nil {
+		t.Fatalf("GetList M3U: %v", err)
+	}
+	if got.Kind != catalog.ListM3U || got.PlaylistURL != "http://playlist.example.invalid/fakeuser/fakepass/list.m3u8" || got.EPGURL != "" {
+		t.Fatalf("unexpected M3U list: %+v", got)
+	}
+
+	if err := st.SetListEPGURL(ctx, m3uID, "http://playlist.example.invalid/guide.xml.gz"); err != nil {
+		t.Fatalf("SetListEPGURL: %v", err)
+	}
+	if err := st.SetListEPGURL(ctx, 99999, "http://playlist.example.invalid/guide.xml"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetListEPGURL missing = %v, want ErrNotFound", err)
+	}
+	got, _ = st.GetList(ctx, m3uID)
+	if got.EPGURL != "http://playlist.example.invalid/guide.xml.gz" {
+		t.Fatalf("EPGURL = %q, want http://playlist.example.invalid/guide.xml.gz", got.EPGURL)
+	}
+
+	got.PlaylistURL = "http://playlist.example.invalid/fakeuser/fakepass/list2.m3u8"
+	if err := st.UpdateList(ctx, got); err != nil {
+		t.Fatalf("UpdateList M3U: %v", err)
+	}
+	got, _ = st.GetList(ctx, m3uID)
+	if got.PlaylistURL != "http://playlist.example.invalid/fakeuser/fakepass/list2.m3u8" || got.EPGURL != "http://playlist.example.invalid/guide.xml.gz" {
+		t.Fatalf("after UpdateList M3U: %+v", got)
+	}
+
+	// Stream SourceURL persistence and content_hash update detection.
+	snap := catalog.Snapshot{
+		Categories: []catalog.SnapCategory{{Kind: catalog.KindLive, UpstreamID: "Italia", Name: "Italia"}},
+		Streams: []catalog.SnapStream{{
+			Kind:               catalog.KindLive,
+			UpstreamID:         "0123456789abcdef",
+			CategoryUpstreamID: "Italia",
+			Name:               "Canale Uno",
+			ContainerExt:       "ts",
+			SourceURL:          "http://cdn.example.invalid/live/ch1.ts",
+		}},
+	}
+	st1, err := st.ApplySnapshot(ctx, m3uID, snap)
+	if err != nil {
+		t.Fatalf("ApplySnapshot 1: %v", err)
+	}
+	if st1.Added != 2 {
+		t.Fatalf("stats1 = %+v, want Added=2", st1)
+	}
+
+	streams, err := st.Streams(ctx, StreamFilter{ListIDs: []catalog.ListID{m3uID}})
+	if err != nil || len(streams) != 1 {
+		t.Fatalf("Streams: %v (len=%d)", err, len(streams))
+	}
+	if streams[0].SourceURL != "http://cdn.example.invalid/live/ch1.ts" {
+		t.Fatalf("SourceURL = %q, want http://cdn.example.invalid/live/ch1.ts", streams[0].SourceURL)
+	}
+
+	// Re-applying identical snapshot produces 0 updates.
+	st2, err := st.ApplySnapshot(ctx, m3uID, snap)
+	if err != nil {
+		t.Fatalf("ApplySnapshot 2: %v", err)
+	}
+	if st2.Updated != 0 || st2.Added != 0 {
+		t.Fatalf("stats2 = %+v, want zero changes", st2)
+	}
+
+	// Changing SourceURL triggers an update while preserving stream ID.
+	snap.Streams[0].SourceURL = "HTTP://cdn.example.invalid/live/ch1.ts#alt"
+	st3, err := st.ApplySnapshot(ctx, m3uID, snap)
+	if err != nil {
+		t.Fatalf("ApplySnapshot 3: %v", err)
+	}
+	if st3.Updated != 1 {
+		t.Fatalf("stats3 = %+v, want Updated=1", st3)
+	}
+	updatedStream, err := st.GetStream(ctx, streams[0].ID)
+	if err != nil {
+		t.Fatalf("GetStream: %v", err)
+	}
+	if updatedStream.SourceURL != "HTTP://cdn.example.invalid/live/ch1.ts#alt" {
+		t.Fatalf("updated SourceURL = %q", updatedStream.SourceURL)
+	}
+}

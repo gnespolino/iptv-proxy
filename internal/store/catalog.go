@@ -88,7 +88,7 @@ type StreamFilter struct {
 	Limit, Offset  int // Limit 0 = no limit
 }
 
-const streamColumns = `id, list_id, kind, upstream_id, COALESCE(category_id, 0), name, custom_name, logo, epg_channel_id, container_ext, added_at, hidden, favorite, removed_at, extra`
+const streamColumns = `id, list_id, kind, upstream_id, COALESCE(category_id, 0), name, custom_name, logo, epg_channel_id, container_ext, source_url, added_at, hidden, favorite, removed_at, extra`
 
 func scanStream(sc interface{ Scan(...any) error }) (catalog.Stream, error) {
 	var (
@@ -101,7 +101,7 @@ func scanStream(sc interface{ Scan(...any) error }) (catalog.Stream, error) {
 		extra   sql.NullString
 	)
 	if err := sc.Scan(&st.ID, &st.ListID, &kind, &st.UpstreamID, &st.CategoryID, &st.Name, &st.CustomName,
-		&st.Logo, &st.EPGChannelID, &st.ContainerExt, &added, &hidden, &fav, &removed, &extra); err != nil {
+		&st.Logo, &st.EPGChannelID, &st.ContainerExt, &st.SourceURL, &added, &hidden, &fav, &removed, &extra); err != nil {
 		return catalog.Stream{}, err
 	}
 	st.Kind = catalog.Kind(kind)

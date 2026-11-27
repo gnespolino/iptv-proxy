@@ -335,6 +335,8 @@ func (a *api) mapError(err error) (int, string) {
 		return http.StatusServiceUnavailable, redact.String(err.Error())
 	case errors.Is(err, upstream.ErrAuth):
 		return http.StatusBadGateway, redact.String(err.Error())
+	case errors.Is(err, upstream.ErrNotSupported):
+		return http.StatusBadRequest, redact.String(err.Error())
 	default:
 		msg := err.Error()
 		if strings.Contains(msg, "UNIQUE constraint failed") {

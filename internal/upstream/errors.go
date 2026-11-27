@@ -19,6 +19,8 @@ var (
 	ErrAuth = errors.New("upstream: authentication failed")
 	// ErrRateLimited indicates the upstream provider rate-limited the request (HTTP 429 or 461).
 	ErrRateLimited = errors.New("upstream: rate limited")
+	// ErrNotSupported indicates an operation not supported by the list kind (e.g. player_api on plain M3U).
+	ErrNotSupported = errors.New("upstream: operation not supported")
 )
 
 // StatusError reports an unexpected non-2xx HTTP status from the upstream provider.

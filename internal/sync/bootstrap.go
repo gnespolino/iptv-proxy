@@ -32,17 +32,11 @@ func Bootstrap(ctx context.Context, st *store.Store, listURL, profilesSpec strin
 			return fmt.Errorf("catalogsync: bootstrap lists: %w", err)
 		}
 		if len(lists) == 0 {
-			baseURL, user, pass, err := parseBootstrapListURL(listURL)
+			l, err := parseBootstrapList(listURL)
 			if err != nil {
 				return err
 			}
-			if _, err := st.CreateList(ctx, catalog.List{
-				Name:     "A",
-				BaseURL:  baseURL,
-				Username: user,
-				Password: pass,
-				Enabled:  true,
-			}); err != nil {
+			if _, err := st.CreateList(ctx, l); err != nil {
 				return fmt.Errorf("catalogsync: bootstrap create list: %w", err)
 			}
 		}
@@ -84,43 +78,89 @@ func Bootstrap(ctx context.Context, st *store.Store, listURL, profilesSpec strin
 	return nil
 }
 
-// parseBootstrapListURL extracts baseURL, username and password from an Xtream
-// get.php URL (e.g. http://h/get.php?username=u&password=p&...) or a shorthand
-// credential path URL (http://host/user/pass). Returned errors never include
-// credentials.
-func parseBootstrapListURL(raw string) (baseURL, user, pass string, err error) {
+// parseBootstrapList builds an Xtream list from a get.php/player_api.php URL or
+// a shorthand http://host/user/pass URL; any other valid http(s) URL (such as
+// one ending in .m3u/.m3u8 or lacking username/password) creates a plain M3U list.
+// Returned errors never include credentials.
+func parseBootstrapList(raw string) (catalog.List, error) {
 	u, parseErr := url.Parse(raw)
 	if parseErr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", "", "", fmt.Errorf("catalogsync: bootstrap list URL %q is not a valid http(s) URL", redact.URL(raw))
+		return catalog.List{}, fmt.Errorf("catalogsync: bootstrap list URL %q is not a valid http(s) URL", redact.URL(raw))
+	}
+
+	lp := strings.ToLower(u.Path)
+	if strings.HasSuffix(lp, ".m3u") || strings.HasSuffix(lp, ".m3u8") {
+		return catalog.List{
+			Name:        "A",
+			Kind:        catalog.ListM3U,
+			PlaylistURL: raw,
+			MaxConns:    1,
+			Enabled:     true,
+		}, nil
 	}
 
 	q := u.Query()
-	if q.Has("username") || q.Has("password") {
-		user = q.Get("username")
-		pass = q.Get("password")
-		p := strings.TrimSuffix(u.Path, "/get.php")
-		p = strings.TrimSuffix(p, "/player_api.php")
+	isXtreamEndpoint := strings.HasSuffix(lp, "/get.php") || strings.HasSuffix(lp, "/player_api.php")
+	if isXtreamEndpoint || q.Has("username") || q.Has("password") {
+		user := q.Get("username")
+		pass := q.Get("password")
+		if user == "" || pass == "" {
+			return catalog.List{}, fmt.Errorf("catalogsync: bootstrap list URL %q missing username or password", redact.URL(raw))
+		}
+		p := u.Path
+		if strings.HasSuffix(lp, "/get.php") {
+			p = p[:len(p)-len("/get.php")]
+		} else if strings.HasSuffix(lp, "/player_api.php") {
+			p = p[:len(p)-len("/player_api.php")]
+		}
 		p = strings.TrimRight(p, "/")
-		baseURL = u.Scheme + "://" + u.Host + p
-	} else {
+		return catalog.List{
+			Name:     "A",
+			Kind:     catalog.ListXtream,
+			BaseURL:  u.Scheme + "://" + u.Host + p,
+			Username: user,
+			Password: pass,
+			Enabled:  true,
+		}, nil
+	}
+
+	if u.RawQuery == "" && !u.ForceQuery {
 		trimmed := strings.Trim(u.Path, "/")
 		segs := strings.Split(trimmed, "/")
-		if len(segs) == 2 && segs[0] != "" && segs[1] != "" {
-			user = segs[0]
-			pass = segs[1]
-			baseURL = u.Scheme + "://" + u.Host
-		} else if u.User != nil {
-			user = u.User.Username()
-			pass, _ = u.User.Password()
-			p := strings.TrimRight(u.Path, "/")
-			baseURL = u.Scheme + "://" + u.Host + p
+		if len(segs) == 2 && segs[0] != "" && segs[1] != "" && u.User == nil {
+			return catalog.List{
+				Name:     "A",
+				Kind:     catalog.ListXtream,
+				BaseURL:  u.Scheme + "://" + u.Host,
+				Username: segs[0],
+				Password: segs[1],
+				Enabled:  true,
+			}, nil
+		}
+		if u.User != nil && trimmed == "" {
+			user := u.User.Username()
+			pass, _ := u.User.Password()
+			if user == "" || pass == "" {
+				return catalog.List{}, fmt.Errorf("catalogsync: bootstrap list URL %q missing username or password", redact.URL(raw))
+			}
+			return catalog.List{
+				Name:     "A",
+				Kind:     catalog.ListXtream,
+				BaseURL:  u.Scheme + "://" + u.Host,
+				Username: user,
+				Password: pass,
+				Enabled:  true,
+			}, nil
 		}
 	}
 
-	if user == "" || pass == "" {
-		return "", "", "", fmt.Errorf("catalogsync: bootstrap list URL %q missing username or password", redact.URL(raw))
-	}
-	return baseURL, user, pass, nil
+	return catalog.List{
+		Name:        "A",
+		Kind:        catalog.ListM3U,
+		PlaylistURL: raw,
+		MaxConns:    1,
+		Enabled:     true,
+	}, nil
 }
 
 // parseBootstrapProfiles parses comma-separated "name:username:password"

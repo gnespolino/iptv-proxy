@@ -44,12 +44,12 @@ func NewPassthroughVOD(a *slots.Arbiter, up func(l catalog.List) *upstream.Clien
 }
 
 func (p *passVOD) ServeMovie(w http.ResponseWriter, r *http.Request, s catalog.Stream, c live.ClientInfo) {
-	p.serve(w, r, s.ListID, catalog.KindMovie, s.UpstreamID, s.ContainerExt, "vod:m:"+idStr(s.ID), s.Name, c)
+	p.serve(w, r, s.ListID, catalog.KindMovie, s.UpstreamID, s.ContainerExt, s.SourceURL, "vod:m:"+idStr(s.ID), s.Name, c)
 }
 
 func (p *passVOD) ServeEpisode(w http.ResponseWriter, r *http.Request, e catalog.Episode, ser catalog.Series, c live.ClientInfo) {
 	name := fmt.Sprintf("%s S%02dE%02d", ser.Name, e.Season, e.Number)
-	p.serve(w, r, ser.ListID, catalog.KindSeries, e.UpstreamID, e.ContainerExt, "vod:e:"+idStr(e.ID), name, c)
+	p.serve(w, r, ser.ListID, catalog.KindSeries, e.UpstreamID, e.ContainerExt, "", "vod:e:"+idStr(e.ID), name, c)
 }
 
 type flushWriter struct {
@@ -66,7 +66,7 @@ func (fw flushWriter) Write(b []byte) (int, error) {
 }
 
 func (p *passVOD) serve(w http.ResponseWriter, r *http.Request, listID catalog.ListID, kind catalog.Kind,
-	upstreamID, ext, key, name string, c live.ClientInfo) {
+	upstreamID, ext, sourceURL, key, name string, c live.ClientInfo) {
 	ctx := r.Context()
 	l, err := p.st.GetList(ctx, listID)
 	if err != nil {
@@ -111,7 +111,12 @@ func (p *passVOD) serve(w http.ResponseWriter, r *http.Request, listID catalog.L
 	if probe {
 		rng = "bytes=0-0" // learn the size without downloading the file
 	}
-	resp, err := p.up(l).OpenStream(ctx, kind, upstreamID, ext, rng)
+	var resp upstream.StreamResponse
+	if sourceURL != "" {
+		resp, err = p.up(l).OpenURL(ctx, sourceURL, rng)
+	} else {
+		resp, err = p.up(l).OpenStream(ctx, kind, upstreamID, ext, rng)
+	}
 	if err != nil {
 		var se *upstream.StatusError
 		if errors.As(err, &se) && se.Code >= 400 && se.Code < 500 {
@@ -213,7 +218,7 @@ func (e *passEPG) WriteXMLTV(ctx context.Context, w io.Writer, listIDs []catalog
 	}
 	path, err := e.ensureXMLTV(ctx, listIDs[0])
 	if err != nil || path == "" {
-		if err != nil {
+		if err != nil && !errors.Is(err, upstream.ErrNotSupported) {
 			e.log.Warn("xmltv passthrough", "list", listIDs[0], "err", err)
 		}
 		_, werr := io.WriteString(w, emptyXMLTV)

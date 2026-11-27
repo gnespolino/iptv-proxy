@@ -12,17 +12,26 @@ import (
 	"github.com/gnespolino/iptv-proxy/internal/redact"
 )
 
-const listColumns = `id, name, base_url, username, password, max_conns, enabled, synced_at, last_error`
+const listColumns = `id, name, kind, base_url, username, password, playlist_url, epg_url, max_conns, enabled, synced_at, last_error`
+
+func normalizeListKind(k catalog.ListKind) catalog.ListKind {
+	if k == "" {
+		return catalog.ListXtream
+	}
+	return k
+}
 
 func scanList(sc interface{ Scan(...any) error }) (catalog.List, error) {
 	var (
 		l       catalog.List
+		kind    string
 		enabled int
 		synced  sql.NullInt64
 	)
-	if err := sc.Scan(&l.ID, &l.Name, &l.BaseURL, &l.Username, &l.Password, &l.MaxConns, &enabled, &synced, &l.LastError); err != nil {
+	if err := sc.Scan(&l.ID, &l.Name, &kind, &l.BaseURL, &l.Username, &l.Password, &l.PlaylistURL, &l.EPGURL, &l.MaxConns, &enabled, &synced, &l.LastError); err != nil {
 		return catalog.List{}, err
 	}
+	l.Kind = normalizeListKind(catalog.ListKind(kind))
 	l.Enabled = enabled != 0
 	l.SyncedAt = fromNanos(synced)
 	return l, nil
@@ -64,9 +73,10 @@ func (s *Store) GetList(ctx context.Context, id catalog.ListID) (catalog.List, e
 // CreateList inserts a list and returns its new ID (l.ID is ignored).
 // SyncedAt and LastError are stored as given.
 func (s *Store) CreateList(ctx context.Context, l catalog.List) (catalog.ListID, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO lists (name, base_url, username, password, max_conns, enabled, synced_at, last_error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		l.Name, l.BaseURL, l.Username, l.Password, l.MaxConns, boolInt(l.Enabled), nanos(l.SyncedAt), l.LastError)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO lists (name, kind, base_url, username, password, playlist_url, epg_url, max_conns, enabled, synced_at, last_error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.Name, string(normalizeListKind(l.Kind)), l.BaseURL, l.Username, l.Password, l.PlaylistURL, l.EPGURL,
+		l.MaxConns, boolInt(l.Enabled), nanos(l.SyncedAt), l.LastError)
 	if err != nil {
 		return 0, fmt.Errorf("store: create list: %w", err)
 	}
@@ -77,16 +87,26 @@ func (s *Store) CreateList(ctx context.Context, l catalog.List) (catalog.ListID,
 	return catalog.ListID(id), nil
 }
 
-// UpdateList updates the editable fields of a list (name, URL, credentials,
+// UpdateList updates the editable fields of a list (name, kind, URLs, credentials,
 // MaxConns, Enabled). SyncedAt and LastError are owned by MarkListSynced.
 func (s *Store) UpdateList(ctx context.Context, l catalog.List) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE lists SET name = ?, base_url = ?, username = ?, password = ?, max_conns = ?, enabled = ?
+	res, err := s.db.ExecContext(ctx, `UPDATE lists SET name = ?, kind = ?, base_url = ?, username = ?, password = ?, playlist_url = ?, epg_url = ?, max_conns = ?, enabled = ?
 		WHERE id = ?`,
-		l.Name, l.BaseURL, l.Username, l.Password, l.MaxConns, boolInt(l.Enabled), l.ID)
+		l.Name, string(normalizeListKind(l.Kind)), l.BaseURL, l.Username, l.Password, l.PlaylistURL, l.EPGURL,
+		l.MaxConns, boolInt(l.Enabled), l.ID)
 	if err != nil {
 		return fmt.Errorf("store: update list %d: %w", l.ID, err)
 	}
 	return mustAffect(res, "update list", int64(l.ID))
+}
+
+// SetListEPGURL updates only the EPGURL field of list id.
+func (s *Store) SetListEPGURL(ctx context.Context, id catalog.ListID, url string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE lists SET epg_url = ? WHERE id = ?`, url, id)
+	if err != nil {
+		return fmt.Errorf("store: set list %d epg url: %w", id, err)
+	}
+	return mustAffect(res, "set list epg url", int64(id))
 }
 
 // DeleteList deletes a list together with its whole catalog, identities,

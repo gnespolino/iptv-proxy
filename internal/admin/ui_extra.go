@@ -3,8 +3,10 @@ package admin
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +35,7 @@ func registerExtraUI(mux *http.ServeMux, u *uiHandler) {
 	mux.HandleFunc("GET /profiles/{id}/categories", u.handleProfileCategoriesPage)
 	mux.HandleFunc("POST /ui/profiles/{id}/categories/mode", u.handleUIProfileCategoryMode)
 	mux.HandleFunc("POST /ui/profiles/{id}/categories", u.handleUIProfileCategories)
+	mux.HandleFunc("GET /ui/profiles/{id}/link", u.handleProfileLink)
 }
 
 // ---------- tally ----------
@@ -437,4 +440,52 @@ func (u *uiHandler) handleUIProfileCategories(w http.ResponseWriter, r *http.Req
 		return
 	}
 	u.render(w, "profile_categories_counts", d)
+}
+
+// handleProfileLink returns one ready-to-paste URL of a profile, password included. It is fetched on click
+// (never embedded in the page): what = m3u_live | m3u_all | epg | server.
+func (u *uiHandler) handleProfileLink(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathInt64(r, "id")
+	if err != nil {
+		http.Error(w, "bad id", http.StatusBadRequest)
+		return
+	}
+	profiles, err := u.c.Store.Profiles(r.Context())
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	var prof *catalog.Profile
+	for i := range profiles {
+		if profiles[i].ID == id {
+			prof = &profiles[i]
+		}
+	}
+	if prof == nil {
+		http.NotFound(w, r)
+		return
+	}
+	serverURL, _, lanURL := u.streamEndpoints(r)
+	base := serverURL
+	if lanURL != "" {
+		base = lanURL
+	}
+	user, pass := url.PathEscape(prof.Username), url.PathEscape(prof.Password)
+	var link string
+	switch r.URL.Query().Get("what") {
+	case "m3u_live":
+		link = fmt.Sprintf("%s/playlist/%s/%s.m3u?kinds=live", base, user, pass)
+	case "m3u_all":
+		link = fmt.Sprintf("%s/playlist/%s/%s.m3u", base, user, pass)
+	case "epg":
+		link = fmt.Sprintf("%s/xmltv.php?username=%s&password=%s", base, url.QueryEscape(prof.Username), url.QueryEscape(prof.Password))
+	case "server":
+		link = base
+	default:
+		http.Error(w, "unknown link", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, link)
 }

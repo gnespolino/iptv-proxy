@@ -934,3 +934,125 @@ func TestHealthEndpoint(t *testing.T) {
 		t.Errorf("expected non-empty score in %+v", rows[0])
 	}
 }
+
+func TestM3UListAdminValidationAndRedaction(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Creating an M3U list without playlist_url -> 400.
+	resp, body := env.do(http.MethodPost, "/api/v1/lists", map[string]any{
+		"name": "MissingPlaylist",
+		"kind": "m3u",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST M3U without playlist_url: got %d (%s), want 400", resp.StatusCode, body)
+	}
+
+	// Invalid scheme or invalid kind -> 400.
+	resp, _ = env.do(http.MethodPost, "/api/v1/lists", map[string]any{
+		"name":         "BadScheme",
+		"kind":         "m3u",
+		"playlist_url": "ftp://example.invalid/list.m3u",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST M3U invalid scheme: got %d, want 400", resp.StatusCode)
+	}
+	resp, _ = env.do(http.MethodPost, "/api/v1/lists", map[string]any{
+		"name": "BadKind",
+		"kind": "hls",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST invalid kind: got %d, want 400", resp.StatusCode)
+	}
+
+	const (
+		m3uUser        = "m3uFakeUser77"
+		m3uPass        = "m3uFakeSecret88"
+		rawPlaylistURL = "http://m3u.example.invalid/" + m3uUser + "/" + m3uPass + "/playlist.m3u8"
+		epgURL         = "http://epg.example.invalid/guide.xml.gz"
+		ignoredPass    = "ignoredXtreamSecret"
+	)
+
+	// Valid M3U creation: ignores base_url/username/password, defaults max_conns to 1, redacts playlist_url.
+	resp, body = env.do(http.MethodPost, "/api/v1/lists", map[string]any{
+		"name":         "PlainM3U",
+		"kind":         "m3u",
+		"playlist_url": rawPlaylistURL,
+		"epg_url":      epgURL,
+		"base_url":     "not-a-valid-url-ignored",
+		"username":     "ignoredUser",
+		"password":     ignoredPass,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST M3U list: %d %s", resp.StatusCode, body)
+	}
+	assertNoSecret(t, "POST M3U /lists", body, rawPlaylistURL, m3uUser, m3uPass, ignoredPass)
+
+	created := decodeJSON[map[string]any](t, body)
+	if created["kind"] != "m3u" {
+		t.Fatalf("kind = %v, want m3u", created["kind"])
+	}
+	if created["has_playlist_url"] != true {
+		t.Fatalf("has_playlist_url = %v, want true", created["has_playlist_url"])
+	}
+	if created["has_password"] != false || created["base_url"] != "" || created["username"] != "" {
+		t.Fatalf("expected base_url/username/password to be ignored, got: %v", created)
+	}
+	if int(created["max_conns"].(float64)) != 1 {
+		t.Fatalf("max_conns = %v, want 1", created["max_conns"])
+	}
+	if created["epg_url"] != epgURL {
+		t.Fatalf("epg_url = %v, want %q", created["epg_url"], epgURL)
+	}
+	if created["playlist_url"] != "http://m3u.example.invalid/***/***/playlist.m3u8" {
+		t.Fatalf("redacted playlist_url = %v", created["playlist_url"])
+	}
+
+	m3uID := int64(created["id"].(float64))
+	if got := env.c.Arbiter.Capacity(catalog.ListID(m3uID)); got != 1 {
+		t.Fatalf("arbiter capacity = %d, want 1", got)
+	}
+
+	// GET /api/v1/lists and GET /api/v1/lists/{id} never expose rawPlaylistURL or credentials.
+	resp, body = env.do(http.MethodGet, "/api/v1/lists", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/lists: %d %s", resp.StatusCode, body)
+	}
+	assertNoSecret(t, "GET /lists", body, rawPlaylistURL, m3uUser, m3uPass, ignoredPass)
+
+	resp, body = env.do(http.MethodGet, fmt.Sprintf("/api/v1/lists/%d", m3uID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/lists/%d: %d %s", m3uID, resp.StatusCode, body)
+	}
+	assertNoSecret(t, "GET /lists/{id}", body, rawPlaylistURL, m3uUser, m3uPass, ignoredPass)
+
+	// PUT M3U list with empty playlist_url preserves the stored unredacted URL.
+	resp, body = env.do(http.MethodPut, fmt.Sprintf("/api/v1/lists/%d", m3uID), map[string]any{
+		"name":         "PlainM3URenamed",
+		"kind":         "m3u",
+		"playlist_url": "",
+		"epg_url":      epgURL,
+		"max_conns":    2,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT M3U /api/v1/lists/%d: %d %s", m3uID, resp.StatusCode, body)
+	}
+	assertNoSecret(t, "PUT /lists/{id}", body, rawPlaylistURL, m3uUser, m3uPass)
+
+	stored, err := env.c.Store.GetList(context.Background(), catalog.ListID(m3uID))
+	if err != nil {
+		t.Fatalf("GetList M3U: %v", err)
+	}
+	if stored.PlaylistURL != rawPlaylistURL || stored.MaxConns != 2 || stored.Name != "PlainM3URenamed" {
+		t.Fatalf("stored M3U after PUT = %+v (PlaylistURL=%q)", stored, stored.PlaylistURL)
+	}
+
+	// GET /api/v1/lists/{id}/account works on M3U lists without network call.
+	resp, body = env.do(http.MethodGet, fmt.Sprintf("/api/v1/lists/%d/account", m3uID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/lists/%d/account: %d %s", m3uID, resp.StatusCode, body)
+	}
+	acct := decodeJSON[map[string]any](t, body)
+	if acct["status"] != "Active" || int(acct["max_connections"].(float64)) != 2 {
+		t.Fatalf("M3U account response = %v", acct)
+	}
+}

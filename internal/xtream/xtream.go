@@ -76,6 +76,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("GET /player_api.php", h.playerAPI)
 	mux.HandleFunc("GET /get.php", h.getM3U)
+	mux.HandleFunc("GET /playlist/{u}/{file}", h.playlistM3U)
 	mux.HandleFunc("GET /xmltv.php", h.xmltv)
 	mux.HandleFunc("GET /live/{u}/{p}/{file}", h.liveStream)
 	mux.HandleFunc("GET /{u}/{p}/{file}", h.liveStream)

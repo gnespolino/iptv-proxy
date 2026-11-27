@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -819,4 +820,113 @@ func TestBootstrapListAndProfiles(t *testing.T) {
 			t.Fatalf("expected 0 profiles created on malformed spec, got %d", len(profiles))
 		}
 	})
+
+	t.Run("plain M3U URLs create ListM3U", func(t *testing.T) {
+		cases := []string{
+			"http://m3u.example.invalid/playlist.m3u8",
+			"https://m3u.example.invalid/iptv/playlist.m3u",
+			"http://m3u.example.invalid/fakeuser/fakepass/playlist.m3u8",
+			"http://m3u.example.invalid/playlist?token=fakesecret",
+			"http://m3u.example.invalid/live-channels",
+		}
+		for _, u := range cases {
+			st := openTestStore(t)
+			if err := Bootstrap(ctx, st, u, ""); err != nil {
+				t.Fatalf("Bootstrap(%q): %v", u, err)
+			}
+			lists, err := st.Lists(ctx)
+			if err != nil || len(lists) != 1 {
+				t.Fatalf("Lists(%q): %v (len=%d)", u, err, len(lists))
+			}
+			l := lists[0]
+			if l.Kind != catalog.ListM3U || l.PlaylistURL != u || l.MaxConns != 1 || !l.Enabled {
+				t.Fatalf("Bootstrap(%q) = %+v, want ListM3U with PlaylistURL=%q MaxConns=1", u, l, u)
+			}
+		}
+	})
+}
+
+func TestSyncM3UListSetsEPGURLAndNoWarnOnErrNotSupported(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	arb := slots.New(slots.Options{})
+
+	var playerAPIHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/player_api.php" {
+			playerAPIHits.Add(1)
+			http.Error(w, "unexpected player_api call", http.StatusInternalServerError)
+			return
+		}
+		if r.URL.Path == "/playlist.m3u8" {
+			_, _ = io.WriteString(w, "#EXTM3U url-tvg=\"http://epg.example.invalid/tv.xml\"\n"+
+				"#EXTINF:-1 tvg-id=\"rai1.it\" group-title=\"Italia\",Rai 1\n"+
+				"http://cdn.example.invalid/live/101.ts\n"+
+				"#EXTINF:-1 group-title=\"Cinema\",Film Demo\n"+
+				"http://cdn.example.invalid/movie/201.mp4\n")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	listID, err := st.CreateList(ctx, catalog.List{
+		Name:        "Plain",
+		Kind:        catalog.ListM3U,
+		PlaylistURL: srv.URL + "/playlist.m3u8",
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("CreateList: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	syncer := New(Options{
+		Store:   st,
+		Arbiter: arb,
+		Logger:  newBufferLogger(&logBuf),
+	})
+
+	if err := syncer.SyncNow(ctx, listID); err != nil {
+		t.Fatalf("SyncNow M3U: %v", err)
+	}
+	if playerAPIHits.Load() != 0 {
+		t.Fatalf("player_api hits = %d, want 0", playerAPIHits.Load())
+	}
+	if got := arb.Capacity(listID); got != 1 {
+		t.Fatalf("arbiter capacity = %d, want 1", got)
+	}
+
+	l, err := st.GetList(ctx, listID)
+	if err != nil {
+		t.Fatalf("GetList: %v", err)
+	}
+	if l.EPGURL != "http://epg.example.invalid/tv.xml" {
+		t.Fatalf("EPGURL = %q, want http://epg.example.invalid/tv.xml", l.EPGURL)
+	}
+
+	// Explicit EPGURL must not be overwritten by url-tvg on subsequent syncs.
+	if err := st.SetListEPGURL(ctx, listID, "http://custom.example.invalid/guide.xml"); err != nil {
+		t.Fatalf("SetListEPGURL: %v", err)
+	}
+	if err := syncer.SyncNow(ctx, listID); err != nil {
+		t.Fatalf("second SyncNow: %v", err)
+	}
+	l, _ = st.GetList(ctx, listID)
+	if l.EPGURL != "http://custom.example.invalid/guide.xml" {
+		t.Fatalf("custom EPGURL overwritten: %q", l.EPGURL)
+	}
+
+	// VODInfo on an M3U movie returns ErrNotSupported without logging WARN.
+	movies, err := st.Streams(ctx, store.StreamFilter{ListIDs: []catalog.ListID{listID}, Kind: catalog.KindMovie})
+	if err != nil || len(movies) != 1 {
+		t.Fatalf("Streams movie: %v (len=%d)", err, len(movies))
+	}
+	logBuf.Reset()
+	if _, err := syncer.VODInfo(ctx, movies[0].ID); !errors.Is(err, upstream.ErrNotSupported) {
+		t.Fatalf("VODInfo = %v, want ErrNotSupported", err)
+	}
+	if strings.Contains(logBuf.String(), "level=WARN") {
+		t.Fatalf("expected no WARN logs on ErrNotSupported, got: %s", logBuf.String())
+	}
 }

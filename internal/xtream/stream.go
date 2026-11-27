@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
@@ -117,7 +118,26 @@ func m3uEscape(s string) string {
 
 func (h *handler) getM3U(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, st := h.profile(r, q.Get("username"), q.Get("password"))
+	h.writeM3U(w, r, q.Get("username"), q.Get("password"))
+}
+
+// playlistM3U serves the same playlist at a URL players accept as a plain file:
+// /playlist/<user>/<password>.m3u (or .m3u8), with the optional ?kinds=live,movie,series.
+func (h *handler) playlistM3U(w http.ResponseWriter, r *http.Request) {
+	file := r.PathValue("file")
+	pass, ok := strings.CutSuffix(file, ".m3u8")
+	if !ok {
+		if pass, ok = strings.CutSuffix(file, ".m3u"); !ok {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	h.writeM3U(w, r, r.PathValue("u"), pass)
+}
+
+func (h *handler) writeM3U(w http.ResponseWriter, r *http.Request, user, pass string) {
+	q := r.URL.Query()
+	p, st := h.profile(r, user, pass)
 	if st != 0 {
 		http.Error(w, http.StatusText(st), st)
 		return
@@ -143,7 +163,9 @@ func (h *handler) getM3U(w http.ResponseWriter, r *http.Request) {
 	defer bw.Flush()
 	base := baseURL(r)
 	u, pw := sc.p.Username, sc.p.Password
-	_, _ = bw.WriteString("#EXTM3U\n")
+	// The guide of the same profile, for players that read it from the playlist header.
+	epgURL := fmt.Sprintf("%s/xmltv.php?username=%s&password=%s", base, url.QueryEscape(u), url.QueryEscape(pw))
+	fmt.Fprintf(bw, "#EXTM3U url-tvg=\"%s\" x-tvg-url=\"%s\"\n", epgURL, epgURL)
 	if len(sc.ids) == 0 {
 		return
 	}
@@ -155,9 +177,15 @@ func (h *handler) getM3U(w http.ResponseWriter, r *http.Request) {
 			catNames[c.ID] = sc.catName(c)
 		}
 	}
-	entry := func(tvgID, name, logo string, cat int64, url string) {
-		fmt.Fprintf(bw, "#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s\n",
-			m3uEscape(tvgID), m3uEscape(name), m3uEscape(logo), m3uEscape(catNames[cat]), strings.ReplaceAll(name, "\n", " "), url)
+	chno := 0
+	entry := func(tvgID, name, logo string, cat int64, link string, live bool) {
+		extra := ""
+		if live {
+			chno++
+			extra = fmt.Sprintf(" tvg-chno=\"%d\"", chno)
+		}
+		fmt.Fprintf(bw, "#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\"%s group-title=\"%s\",%s\n%s\n",
+			m3uEscape(tvgID), m3uEscape(name), m3uEscape(logo), extra, m3uEscape(catNames[cat]), strings.ReplaceAll(name, "\n", " "), link)
 	}
 	for _, kind := range []catalog.Kind{catalog.KindLive, catalog.KindMovie} {
 		if !kinds[string(kind)] {
@@ -173,9 +201,13 @@ func (h *handler) getM3U(w http.ResponseWriter, r *http.Request) {
 			}
 			name := displayName(s.Name, s.CustomName)
 			if kind == catalog.KindLive {
-				entry(s.EPGChannelID, name, s.Logo, s.CategoryID, fmt.Sprintf("%s/live/%s/%s/%d.ts", base, u, pw, s.ID))
+				entry(s.EPGChannelID, name, s.Logo, s.CategoryID, fmt.Sprintf("%s/live/%s/%s/%d.ts", base, u, pw, s.ID), true)
 			} else {
-				entry("", name, s.Logo, s.CategoryID, fmt.Sprintf("%s/movie/%s/%s/%d.%s", base, u, pw, s.ID, s.ContainerExt))
+				file := fmt.Sprintf("%d", s.ID)
+				if s.ContainerExt != "" {
+					file += "." + s.ContainerExt
+				}
+				entry("", name, s.Logo, s.CategoryID, fmt.Sprintf("%s/movie/%s/%s/%s", base, u, pw, file), false)
 			}
 		}
 	}
@@ -193,7 +225,7 @@ func (h *handler) getM3U(w http.ResponseWriter, r *http.Request) {
 				}
 				for _, e := range eps {
 					name := fmt.Sprintf("%s S%02dE%02d", displayName(ser.Name, ser.CustomName), e.Season, e.Number)
-					entry("", name, ser.Cover, ser.CategoryID, fmt.Sprintf("%s/series/%s/%s/%d.%s", base, u, pw, e.ID, e.ContainerExt))
+					entry("", name, ser.Cover, ser.CategoryID, fmt.Sprintf("%s/series/%s/%s/%d.%s", base, u, pw, e.ID, e.ContainerExt), false)
 				}
 			}
 		}

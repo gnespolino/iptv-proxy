@@ -76,20 +76,22 @@ func (v vodFirst) ServeEpisode(w http.ResponseWriter, r *http.Request, e catalog
 	v.next.ServeEpisode(w, r, e, ser, c)
 }
 
-// clients caches one upstream client per list (and per credentials), so HTTP connections are reused.
+// clients caches one upstream client per list configuration, so HTTP connections are reused.
 type clients struct {
 	mu sync.Mutex
 	m  map[string]*upstream.Client
+	lg *slog.Logger
 }
 
 func (c *clients) get(l catalog.List) *upstream.Client {
-	key := fmt.Sprintf("%d|%s|%s|%s", l.ID, l.BaseURL, l.Username, l.Password)
+	key := fmt.Sprintf("%d|%s|%s|%s|%s|%s|%s|%d",
+		l.ID, l.Kind, l.BaseURL, l.Username, l.Password, l.PlaylistURL, l.EPGURL, l.MaxConns)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if cl, ok := c.m[key]; ok {
 		return cl
 	}
-	cl := upstream.New(l, upstream.Options{})
+	cl := upstream.New(l, upstream.Options{Logger: c.lg})
 	c.m[key] = cl
 	return cl
 }
@@ -104,7 +106,12 @@ func (o liveOpener) Open(ctx context.Context, s catalog.Stream) (io.ReadCloser, 
 	if err != nil {
 		return nil, err
 	}
-	resp, err := o.up(l).OpenStream(ctx, catalog.KindLive, s.UpstreamID, "ts", "")
+	var resp upstream.StreamResponse
+	if s.SourceURL != "" {
+		resp, err = o.up(l).OpenURL(ctx, s.SourceURL, "")
+	} else {
+		resp, err = o.up(l).OpenStream(ctx, catalog.KindLive, s.UpstreamID, "ts", "")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +129,12 @@ func (o vodOpener) Open(ctx context.Context, it vod.Item, rangeHeader string) (u
 	if err != nil {
 		return upstream.StreamResponse{}, err
 	}
-	resp, err := o.up(l).OpenStream(ctx, it.Kind, it.UpstreamID, it.Ext, rangeHeader)
+	var resp upstream.StreamResponse
+	if it.SourceURL != "" {
+		resp, err = o.up(l).OpenURL(ctx, it.SourceURL, rangeHeader)
+	} else {
+		resp, err = o.up(l).OpenStream(ctx, it.Kind, it.UpstreamID, it.Ext, rangeHeader)
+	}
 	if err != nil {
 		return upstream.StreamResponse{}, err
 	}
@@ -199,7 +211,7 @@ func Build(ctx context.Context, cfg config.Config, lg *slog.Logger) (*Components
 		// Conservative until the first sync reads max_connections from the account.
 		arb.SetCapacity(l.ID, max(l.MaxConns, 1))
 	}
-	cl := &clients{m: map[string]*upstream.Client{}}
+	cl := &clients{m: map[string]*upstream.Client{}, lg: lg.With("component", "upstream")}
 	up := cl.get
 
 	reg := prometheus.NewRegistry()

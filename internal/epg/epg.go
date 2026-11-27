@@ -303,14 +303,33 @@ func (r *Refresher) notifyWakeup() {
 func (r *Refresher) refreshListLocked(ctx context.Context, l catalog.List) error {
 	defer r.notifyWakeup()
 
-	r.opt.Logger.Info("starting epg refresh",
-		slog.Int64("list_id", int64(l.ID)),
-		slog.String("list_name", l.Name),
-		slog.String("base_url", redact.URL(l.BaseURL)),
-	)
+	if l.Kind == catalog.ListM3U {
+		r.opt.Logger.Info("starting epg refresh",
+			slog.Int64("list_id", int64(l.ID)),
+			slog.String("list_name", l.Name),
+			slog.String("kind", string(l.Kind)),
+			slog.String("epg_url", redact.URL(l.EPGURL)),
+		)
+	} else {
+		r.opt.Logger.Info("starting epg refresh",
+			slog.Int64("list_id", int64(l.ID)),
+			slog.String("list_name", l.Name),
+			slog.String("base_url", redact.URL(l.BaseURL)),
+		)
+	}
 
 	rc, err := r.opt.Sources(l).XMLTV(ctx)
 	if err != nil {
+		if errors.Is(err, upstream.ErrNotSupported) {
+			now := r.now()
+			r.mu.Lock()
+			st := r.ensureStateLocked(l.ID)
+			st.consecutiveErrors = 0
+			st.status.LastError = ""
+			st.nextRun = now.Add(r.opt.Interval)
+			r.mu.Unlock()
+			return nil
+		}
 		return r.recordFailure(ctx, l, err)
 	}
 	defer rc.Close()

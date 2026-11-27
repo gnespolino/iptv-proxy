@@ -97,12 +97,15 @@ func parseListForm(r *http.Request) (listInput, error) {
 	}
 	en := r.FormValue("enabled") == "1"
 	return listInput{
-		Name:     r.FormValue("name"),
-		BaseURL:  r.FormValue("base_url"),
-		Username: r.FormValue("username"),
-		Password: r.FormValue("password"),
-		MaxConns: maxConns,
-		Enabled:  &en,
+		Name:        r.FormValue("name"),
+		Kind:        r.FormValue("kind"),
+		BaseURL:     r.FormValue("base_url"),
+		Username:    r.FormValue("username"),
+		Password:    r.FormValue("password"),
+		PlaylistURL: r.FormValue("playlist_url"),
+		EPGURL:      r.FormValue("epg_url"),
+		MaxConns:    maxConns,
+		Enabled:     &en,
 	}, nil
 }
 
@@ -151,6 +154,12 @@ func (u *uiHandler) handleUIUpdateList(w http.ResponseWriter, r *http.Request) {
 	if err := validateListInput(in, false); err != nil {
 		u.writeFlashError(w, r, http.StatusBadRequest, err.Error())
 		return
+	}
+	// The guide URL is never shown in the page (it may carry credentials): empty means "keep it".
+	if strings.TrimSpace(in.EPGURL) == "" && r.FormValue("epg_clear") != "1" {
+		if cur, err := u.c.Store.GetList(r.Context(), catalog.ListID(id)); err == nil {
+			in.EPGURL = cur.EPGURL
+		}
 	}
 	updated, err := u.a.updateList(r.Context(), catalog.ListID(id), in)
 	if err != nil {

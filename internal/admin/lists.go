@@ -10,61 +10,113 @@ import (
 
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
 	"github.com/gnespolino/iptv-proxy/internal/epg"
+	"github.com/gnespolino/iptv-proxy/internal/redact"
 	catalogsync "github.com/gnespolino/iptv-proxy/internal/sync"
 	"github.com/gnespolino/iptv-proxy/internal/upstream"
 )
 
 type listDTO struct {
-	ID          catalog.ListID `json:"id"`
-	Name        string         `json:"name"`
-	BaseURL     string         `json:"base_url"`
-	Username    string         `json:"username"`
-	HasPassword bool           `json:"has_password"`
-	MaxConns    int            `json:"max_conns"`
-	Enabled     bool           `json:"enabled"`
-	SyncedAt    *time.Time     `json:"synced_at"`
-	LastError   string         `json:"last_error"`
+	ID             catalog.ListID   `json:"id"`
+	Name           string           `json:"name"`
+	Kind           catalog.ListKind `json:"kind"`
+	BaseURL        string           `json:"base_url"`
+	Username       string           `json:"username"`
+	HasPassword    bool             `json:"has_password"`
+	PlaylistURL    string           `json:"playlist_url"`
+	HasPlaylistURL bool             `json:"has_playlist_url"`
+	EPGURL         string           `json:"epg_url"`
+	MaxConns       int              `json:"max_conns"`
+	Enabled        bool             `json:"enabled"`
+	SyncedAt       *time.Time       `json:"synced_at"`
+	LastError      string           `json:"last_error"`
 }
 
 func toListDTO(l catalog.List) listDTO {
+	kind := l.Kind
+	if kind == "" {
+		kind = catalog.ListXtream
+	}
 	return listDTO{
-		ID:          l.ID,
-		Name:        l.Name,
-		BaseURL:     l.BaseURL,
-		Username:    l.Username,
-		HasPassword: l.Password != "",
-		MaxConns:    l.MaxConns,
-		Enabled:     l.Enabled,
-		SyncedAt:    timePtr(l.SyncedAt),
-		LastError:   l.LastError,
+		ID:             l.ID,
+		Name:           l.Name,
+		Kind:           kind,
+		BaseURL:        l.BaseURL,
+		Username:       l.Username,
+		HasPassword:    l.Password != "",
+		PlaylistURL:    redact.URL(l.PlaylistURL),
+		HasPlaylistURL: l.PlaylistURL != "",
+		EPGURL:         redact.URL(l.EPGURL),
+		MaxConns:       l.MaxConns,
+		Enabled:        l.Enabled,
+		SyncedAt:       timePtr(l.SyncedAt),
+		LastError:      l.LastError,
 	}
 }
 
 type listInput struct {
-	Name     string `json:"name"`
-	BaseURL  string `json:"base_url"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	MaxConns int    `json:"max_conns"`
-	Enabled  *bool  `json:"enabled"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	BaseURL     string `json:"base_url"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	PlaylistURL string `json:"playlist_url"`
+	EPGURL      string `json:"epg_url"`
+	MaxConns    int    `json:"max_conns"`
+	Enabled     *bool  `json:"enabled"`
 }
 
-func validateListInput(in listInput, requirePassword bool) error {
+type listValidationError struct {
+	msg string
+}
+
+func (e listValidationError) Error() string { return e.msg }
+
+func isValidHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+func resolveListKind(raw string) catalog.ListKind {
+	k := catalog.ListKind(strings.TrimSpace(raw))
+	if k == "" {
+		return catalog.ListXtream
+	}
+	return k
+}
+
+func validateListInput(in listInput, requireSecret bool) error {
 	if strings.TrimSpace(in.Name) == "" {
-		return errors.New("name is required")
-	}
-	u, err := url.Parse(strings.TrimSpace(in.BaseURL))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errors.New("base_url must be a valid http or https URL")
-	}
-	if strings.TrimSpace(in.Username) == "" {
-		return errors.New("username is required")
-	}
-	if requirePassword && in.Password == "" {
-		return errors.New("password is required")
+		return listValidationError{msg: "name is required"}
 	}
 	if in.MaxConns < 0 {
-		return errors.New("max_conns must be non-negative")
+		return listValidationError{msg: "max_conns must be non-negative"}
+	}
+	if epgURL := strings.TrimSpace(in.EPGURL); epgURL != "" && !isValidHTTPURL(epgURL) {
+		return listValidationError{msg: "epg_url must be a valid http or https URL"}
+	}
+
+	switch resolveListKind(in.Kind) {
+	case catalog.ListXtream:
+		if !isValidHTTPURL(strings.TrimSpace(in.BaseURL)) {
+			return listValidationError{msg: "base_url must be a valid http or https URL"}
+		}
+		if strings.TrimSpace(in.Username) == "" {
+			return listValidationError{msg: "username is required"}
+		}
+		if requireSecret && in.Password == "" {
+			return listValidationError{msg: "password is required"}
+		}
+	case catalog.ListM3U:
+		pl := strings.TrimSpace(in.PlaylistURL)
+		if pl == "" {
+			if requireSecret {
+				return listValidationError{msg: "playlist_url is required"}
+			}
+		} else if !isValidHTTPURL(pl) {
+			return listValidationError{msg: "playlist_url must be a valid http or https URL"}
+		}
+	default:
+		return listValidationError{msg: "kind must be xtream or m3u"}
 	}
 	return nil
 }
@@ -101,13 +153,33 @@ func (a *api) createList(ctx context.Context, in listInput) (catalog.List, error
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
-	l := catalog.List{
-		Name:     strings.TrimSpace(in.Name),
-		BaseURL:  strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
-		Username: strings.TrimSpace(in.Username),
-		Password: in.Password,
-		MaxConns: in.MaxConns,
-		Enabled:  enabled,
+	kind := resolveListKind(in.Kind)
+	var l catalog.List
+	switch kind {
+	case catalog.ListM3U:
+		maxConns := in.MaxConns
+		if maxConns == 0 {
+			maxConns = 1
+		}
+		l = catalog.List{
+			Name:        strings.TrimSpace(in.Name),
+			Kind:        catalog.ListM3U,
+			PlaylistURL: strings.TrimSpace(in.PlaylistURL),
+			EPGURL:      strings.TrimSpace(in.EPGURL),
+			MaxConns:    maxConns,
+			Enabled:     enabled,
+		}
+	default:
+		l = catalog.List{
+			Name:     strings.TrimSpace(in.Name),
+			Kind:     catalog.ListXtream,
+			BaseURL:  strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
+			Username: strings.TrimSpace(in.Username),
+			Password: in.Password,
+			EPGURL:   strings.TrimSpace(in.EPGURL),
+			MaxConns: in.MaxConns,
+			Enabled:  enabled,
+		}
 	}
 	id, err := a.c.Store.CreateList(ctx, l)
 	if err != nil {
@@ -124,22 +196,53 @@ func (a *api) updateList(ctx context.Context, id catalog.ListID, in listInput) (
 	if err != nil {
 		return catalog.List{}, err
 	}
-	password := existing.Password
-	if in.Password != "" {
-		password = in.Password
-	}
 	enabled := existing.Enabled
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
-	updated := catalog.List{
-		ID:       existing.ID,
-		Name:     strings.TrimSpace(in.Name),
-		BaseURL:  strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
-		Username: strings.TrimSpace(in.Username),
-		Password: password,
-		MaxConns: in.MaxConns,
-		Enabled:  enabled,
+	kind := resolveListKind(in.Kind)
+	var updated catalog.List
+	switch kind {
+	case catalog.ListM3U:
+		playlistURL := strings.TrimSpace(in.PlaylistURL)
+		if playlistURL == "" {
+			if existing.PlaylistURL == "" {
+				return catalog.List{}, listValidationError{msg: "playlist_url is required"}
+			}
+			playlistURL = existing.PlaylistURL
+		}
+		maxConns := in.MaxConns
+		if maxConns == 0 {
+			maxConns = 1
+		}
+		updated = catalog.List{
+			ID:          existing.ID,
+			Name:        strings.TrimSpace(in.Name),
+			Kind:        catalog.ListM3U,
+			PlaylistURL: playlistURL,
+			EPGURL:      strings.TrimSpace(in.EPGURL),
+			MaxConns:    maxConns,
+			Enabled:     enabled,
+		}
+	default:
+		password := existing.Password
+		if in.Password != "" {
+			password = in.Password
+		}
+		if password == "" {
+			return catalog.List{}, listValidationError{msg: "password is required"}
+		}
+		updated = catalog.List{
+			ID:       existing.ID,
+			Name:     strings.TrimSpace(in.Name),
+			Kind:     catalog.ListXtream,
+			BaseURL:  strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
+			Username: strings.TrimSpace(in.Username),
+			Password: password,
+			EPGURL:   strings.TrimSpace(in.EPGURL),
+			MaxConns: in.MaxConns,
+			Enabled:  enabled,
+		}
 	}
 	if err := a.c.Store.UpdateList(ctx, updated); err != nil {
 		return catalog.List{}, err
@@ -189,12 +292,22 @@ func (a *api) handleUpdateList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	if strings.TrimSpace(in.Kind) == "" && strings.TrimSpace(in.BaseURL) == "" {
+		if existing, gerr := a.c.Store.GetList(r.Context(), catalog.ListID(id)); gerr == nil && existing.Kind == catalog.ListM3U {
+			in.Kind = string(catalog.ListM3U)
+		}
+	}
 	if err := validateListInput(in, false); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	got, err := a.updateList(r.Context(), catalog.ListID(id), in)
 	if err != nil {
+		var verr listValidationError
+		if errors.As(err, &verr) {
+			writeError(w, http.StatusBadRequest, verr.Error())
+			return
+		}
 		a.writeMappedError(w, err)
 		return
 	}

@@ -70,6 +70,9 @@ type upstreamOpener struct {
 }
 
 func (o upstreamOpener) Open(ctx context.Context, it vod.Item, rangeHeader string) (upstream.StreamResponse, error) {
+	if it.SourceURL != "" {
+		return o.client.OpenURL(ctx, it.SourceURL, rangeHeader)
+	}
 	return o.client.OpenStream(ctx, it.Kind, it.UpstreamID, it.Ext, rangeHeader)
 }
 
@@ -1080,4 +1083,58 @@ type ctxBlockReader struct {
 func (r *ctxBlockReader) Read([]byte) (int, error) {
 	<-r.ctx.Done()
 	return 0, r.ctx.Err()
+}
+
+func TestMovieItemSourceURLPersistsAcrossRestart(t *testing.T) {
+	payload := bytes.Repeat([]byte("M3U-VOD-DATA-0123"), 4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/direct/film.mp4" {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeContent(w, r, "film.mp4", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	it := vod.MovieItem(catalog.Stream{
+		ID:           777,
+		ListID:       1,
+		Kind:         catalog.KindMovie,
+		UpstreamID:   "0123456789abcdef",
+		ContainerExt: "mp4",
+		Name:         "Direct Film",
+		SourceURL:    srv.URL + "/direct/film.mp4",
+	})
+	if it.Key != "m:777" || it.SourceURL != srv.URL+"/direct/film.mp4" {
+		t.Fatalf("unexpected MovieItem: %+v", it)
+	}
+
+	env := newTestEnv(t, envOpts{})
+	if err := env.cache.Prefetch(context.Background(), it, time.Hour); err != nil {
+		t.Fatalf("Prefetch: %v", err)
+	}
+	eventually(t, 3*time.Second, func() bool {
+		ent, ok := findEntry(env.cache, it.Key)
+		return ok && ent.Complete && ent.Item.SourceURL == it.SourceURL
+	}, "direct SourceURL movie did not complete")
+
+	// Restart cache and verify SourceURL was persisted in vod_cache.
+	_ = env.cache.Close()
+	restarted, err := vod.New(context.Background(), vod.Options{
+		Dir:      env.dir,
+		MaxBytes: 64 << 20,
+		Store:    env.store,
+		Arbiter:  env.arb,
+		Opener:   upstreamOpener{client: env.client},
+		Now:      env.clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("restart vod.New: %v", err)
+	}
+	defer func() { _ = restarted.Close() }()
+
+	ent, ok := findEntry(restarted, it.Key)
+	if !ok || !ent.Complete || ent.Item.SourceURL != it.SourceURL {
+		t.Fatalf("after restart: ok=%v ent=%+v", ok, ent)
+	}
 }

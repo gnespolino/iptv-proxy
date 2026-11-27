@@ -304,11 +304,20 @@ func (s *Syncer) syncListLocked(ctx context.Context, l catalog.List) error {
 		s.notifyWakeup()
 	}()
 
-	s.opt.Logger.Info("starting catalog sync",
-		slog.Int64("list_id", int64(l.ID)),
-		slog.String("list_name", l.Name),
-		slog.String("base_url", redact.URL(l.BaseURL)),
-	)
+	if l.Kind == catalog.ListM3U {
+		s.opt.Logger.Info("starting catalog sync",
+			slog.Int64("list_id", int64(l.ID)),
+			slog.String("list_name", l.Name),
+			slog.String("kind", string(l.Kind)),
+			slog.String("playlist_url", redact.URL(l.PlaylistURL)),
+		)
+	} else {
+		s.opt.Logger.Info("starting catalog sync",
+			slog.Int64("list_id", int64(l.ID)),
+			slog.String("list_name", l.Name),
+			slog.String("base_url", redact.URL(l.BaseURL)),
+		)
+	}
 
 	up := s.opt.Factory(l)
 
@@ -317,9 +326,14 @@ func (s *Syncer) syncListLocked(ctx context.Context, l catalog.List) error {
 	if err != nil {
 		return s.handleFailure(ctx, l, err)
 	}
-	capacity := acct.MaxConnections
-	if l.MaxConns > 0 {
-		capacity = l.MaxConns
+	var capacity int
+	if l.Kind == catalog.ListM3U {
+		capacity = max(l.MaxConns, 1)
+	} else {
+		capacity = acct.MaxConnections
+		if l.MaxConns > 0 {
+			capacity = l.MaxConns
+		}
 	}
 	if s.opt.Arbiter != nil {
 		s.opt.Arbiter.SetCapacity(l.ID, capacity)
@@ -329,10 +343,10 @@ func (s *Syncer) syncListLocked(ctx context.Context, l catalog.List) error {
 	s.ensureStateLocked(l.ID).status.Account = &acctCopy
 	s.mu.Unlock()
 
-	// Step 2: Snapshot, falling back to SnapshotFromM3U on non-network/ctx errors.
+	// Step 2: Snapshot (for Xtream, falling back to SnapshotFromM3U on non-network/ctx errors).
 	snap, err := up.Snapshot(ctx)
 	if err != nil {
-		if !isNetworkOrCtxError(err) {
+		if l.Kind != catalog.ListM3U && !isNetworkOrCtxError(err) {
 			s.opt.Logger.Warn("snapshot via player_api failed, falling back to M3U",
 				slog.Int64("list_id", int64(l.ID)),
 				slog.String("error", redactListError(err, l)),
@@ -341,6 +355,16 @@ func (s *Syncer) syncListLocked(ctx context.Context, l catalog.List) error {
 		}
 		if err != nil {
 			return s.handleFailure(ctx, l, err)
+		}
+	}
+
+	if l.Kind == catalog.ListM3U && strings.TrimSpace(l.EPGURL) == "" {
+		if ep, ok := up.(interface{ PlaylistEPGURL() string }); ok {
+			if tvg := strings.TrimSpace(ep.PlaylistEPGURL()); tvg != "" {
+				if err := s.opt.Store.SetListEPGURL(ctx, l.ID, tvg); err != nil {
+					return s.handleFailure(ctx, l, err)
+				}
+			}
 		}
 	}
 

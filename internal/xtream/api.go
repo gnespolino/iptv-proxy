@@ -3,6 +3,7 @@ package xtream
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
 	"github.com/gnespolino/iptv-proxy/internal/store"
+	"github.com/gnespolino/iptv-proxy/internal/upstream"
 )
 
 // favoritesCategoryID is the virtual "★ Preferiti" category (0 and negatives break many clients).
@@ -349,7 +351,9 @@ func (h *handler) seriesInfo(w http.ResponseWriter, r *http.Request, sc scope, i
 	}
 	eps, raw, err := h.d.Sync.SeriesInfo(ctx, ser.ID)
 	if err != nil {
-		h.log.Warn("series info", "series", ser.ID, "err", err)
+		if !errors.Is(err, upstream.ErrNotSupported) {
+			h.log.Warn("series info", "series", ser.ID, "err", err)
+		}
 		writeJSON(w, r, map[string]any{"seasons": []any{}, "info": map[string]any{"name": displayName(ser.Name, ser.CustomName)}, "episodes": map[string]any{}})
 		return
 	}
@@ -404,7 +408,7 @@ func (h *handler) vodInfo(w http.ResponseWriter, r *http.Request, sc scope, idPa
 	o := obj{}
 	if raw, err := h.d.Sync.VODInfo(ctx, s.ID); err == nil {
 		o = decodeObj(scrub(raw, sc.lists[s.ListID]))
-	} else {
+	} else if !errors.Is(err, upstream.ErrNotSupported) {
 		h.log.Warn("vod info", "stream", s.ID, "err", err)
 	}
 	if _, ok := o["info"]; !ok {

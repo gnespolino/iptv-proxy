@@ -1,7 +1,10 @@
 {{define "lists_page"}}
 {{template "header" .}}
 <div class="page-head">
-  <h1>Liste IPTV</h1>
+  <div>
+    <h1>Liste</h1>
+    <p class="muted">Da dove arrivano canali e film: un account Xtream del provider, oppure una playlist M3U.</p>
+  </div>
 </div>
 
 <div id="lists-panel">
@@ -15,160 +18,150 @@
   <div id="flash" hx-swap-oob="innerHTML"><div class="alert alert-{{.FlashKind}}">{{.Flash}}</div></div>
 {{end}}
 
-<section class="card" aria-labelledby="lists-list-h">
-  <div class="card-header">
-    <h2 id="lists-list-h">Liste configurate</h2>
-    <span class="badge">{{len .Lists}}</span>
-  </div>
-  {{if .Lists}}
+{{if .Lists}}
+<div class="profile-cards">
   {{range .Lists}}
+  {{$m3u := eq (printf "%s" .List.Kind) "m3u"}}
   <article class="card" id="list-card-{{.List.ID}}">
     <div class="card-header">
-      <div>
-        <h3>{{.List.Name}} <span class="muted mono">#{{.List.ID}}</span></h3>
-        <div class="muted mono">{{.List.BaseURL}} · utente: <strong>{{.List.Username}}</strong> · password: {{if .HasPassword}}configurata{{else}}non impostata{{end}}</div>
-      </div>
+      <h2>{{.List.Name}}</h2>
       <div class="actions">
-        {{if .List.Enabled}}<span class="badge badge-ok">Abilitata</span>{{else}}<span class="badge badge-warn">Disabilitata</span>{{end}}
-        <span class="badge">Max conn: {{if gt .List.MaxConns 0}}{{.List.MaxConns}}{{else}}auto{{end}}</span>
+        <span class="badge">{{if $m3u}}Playlist M3U{{else}}Account Xtream{{end}}</span>
+        {{if .List.Enabled}}<span class="badge badge-ok">attiva</span>{{else}}<span class="badge badge-warn">disattivata</span>{{end}}
       </div>
     </div>
-
-    <div class="grid" style="margin-bottom: 0.75rem;">
-      <div>
-        <strong>Stato Sync:</strong>
-        {{if .Sync.Running}}
-          <span class="badge badge-warn">In corso...</span>
-        {{else if .SyncError}}
-          <span class="badge badge-danger">Errore</span>
-          <div class="muted">{{.SyncError}}</div>
-        {{else if not .LastSync.IsZero}}
-          <span class="badge badge-ok">Ultimo sync: {{fmtTime .LastSync}}</span>
-          {{if .HasSyncStats}}
-          <div class="muted">
-            Aggiunti: {{.Sync.LastStats.Added}} · Aggiornati: {{.Sync.LastStats.Updated}} ·
-            Rimossi: {{.Sync.LastStats.Removed}} · Ripristinati: {{.Sync.LastStats.Restored}} ·
-            Durata: {{fmtDuration .Sync.LastStats.Duration}}
-          </div>
-          {{end}}
-        {{else}}
-          <span class="muted">Mai sincronizzata</span>
-        {{end}}
-        {{if not .Sync.NextRun.IsZero}}
-          <div class="muted">Prossimo sync: {{fmtTime .Sync.NextRun}}</div>
-        {{end}}
-      </div>
-      <div>
-        <strong>Stato EPG:</strong>
-        {{if .EPG.LastError}}
-          <span class="badge badge-danger">Errore</span>
-          <div class="muted">{{.EPG.LastError}}</div>
-        {{else if not .EPG.UpdatedAt.IsZero}}
-          <span class="badge badge-ok">Aggiornato: {{fmtTime .EPG.UpdatedAt}}</span>
-          <div class="muted">Canali: {{.EPG.Channels}} · Programmi: {{.EPG.Programmes}}</div>
-        {{else}}
-          <span class="muted">Mai aggiornato</span>
-        {{end}}
-      </div>
-    </div>
+    <dl class="kv">
+      {{if $m3u}}
+        <dt>Playlist</dt><dd class="mono">{{redactURL .List.PlaylistURL}}</dd>
+        <dt>Guida TV</dt><dd class="mono">{{if .List.EPGURL}}{{redactURL .List.EPGURL}}{{else}}<span class="muted">nessuna (la playlist non la dichiara)</span>{{end}}</dd>
+      {{else}}
+        <dt>Server</dt><dd class="mono">{{.List.BaseURL}}</dd>
+        <dt>Utente</dt><dd class="mono">{{.List.Username}}</dd>
+        <dt>Password</dt><dd>{{if .HasPassword}}impostata{{else}}<span class="badge badge-warn">mancante</span>{{end}}</dd>
+      {{end}}
+      <dt>Connessioni</dt><dd>{{if gt .List.MaxConns 0}}{{.List.MaxConns}}{{else if $m3u}}1{{else}}quelle dell'abbonamento{{end}}</dd>
+      <dt>Catalogo</dt>
+      <dd>
+        {{if .Sync.Running}}aggiornamento in corso…
+        {{else if .SyncError}}<span class="badge badge-danger">errore</span> {{.SyncError}}
+        {{else if not .LastSync.IsZero}}aggiornato {{fmtTime .LastSync}}{{if .HasSyncStats}} <span class="muted">· +{{.Sync.LastStats.Added}} nuovi, {{.Sync.LastStats.Removed}} tolti, in {{fmtDuration .Sync.LastStats.Duration}}</span>{{end}}
+        {{else}}mai scaricato{{end}}
+        {{if not .Sync.NextRun.IsZero}}<div class="muted">prossimo aggiornamento {{fmtTime .Sync.NextRun}}</div>{{end}}
+      </dd>
+      <dt>Guida</dt>
+      <dd>
+        {{if .EPG.LastError}}<span class="badge badge-danger">errore</span> {{.EPG.LastError}}
+        {{else if not .EPG.UpdatedAt.IsZero}}{{.EPG.Programmes}} programmi su {{.EPG.Channels}} canali <span class="muted">· {{fmtTime .EPG.UpdatedAt}}</span>
+        {{else}}non ancora scaricata{{end}}
+      </dd>
+    </dl>
 
     <div class="actions">
-      <button type="button" class="btn btn-primary btn-sm"
-        hx-post="/ui/lists/{{.List.ID}}/sync"
-        hx-target="#lists-panel"
-        hx-swap="innerHTML"
-        hx-indicator="#sync-ind-{{.List.ID}}">
-        Sync ora
-      </button>
-      <button type="button" class="btn btn-sm"
-        hx-post="/ui/lists/{{.List.ID}}/epg"
-        hx-target="#lists-panel"
-        hx-swap="innerHTML"
-        hx-indicator="#sync-ind-{{.List.ID}}">
-        Aggiorna EPG
-      </button>
-      <button type="button" class="btn btn-danger btn-sm"
-        hx-delete="/ui/lists/{{.List.ID}}"
-        hx-target="#lists-panel"
-        hx-swap="innerHTML"
-        hx-confirm="Eliminare la lista {{.List.Name}} e tutto il suo catalogo?">
+      <button type="button" class="btn btn-primary btn-sm" hx-post="/ui/lists/{{.List.ID}}/sync" hx-target="#lists-panel" hx-swap="innerHTML" hx-indicator="#sync-ind-{{.List.ID}}">Aggiorna ora</button>
+      <button type="button" class="btn btn-sm" hx-post="/ui/lists/{{.List.ID}}/epg" hx-target="#lists-panel" hx-swap="innerHTML" hx-indicator="#sync-ind-{{.List.ID}}">Aggiorna guida</button>
+      <button type="button" class="btn btn-sm" onclick="var d=document.getElementById('ledit-{{.List.ID}}'); d.hidden=!d.hidden">Modifica</button>
+      <span id="sync-ind-{{.List.ID}}" class="htmx-indicator">In corso…</span>
+      <button type="button" class="btn btn-danger btn-sm" style="margin-left: auto;"
+        hx-delete="/ui/lists/{{.List.ID}}" hx-target="#lists-panel" hx-swap="innerHTML"
+        hx-confirm="Eliminare la lista {{.List.Name}}? Spariscono anche il suo catalogo, i preferiti e i nomi personalizzati.">
         Elimina
       </button>
-      <span id="sync-ind-{{.List.ID}}" class="htmx-indicator">Operazione in corso...</span>
     </div>
 
-    <details style="margin-top: 0.75rem;">
-      <summary>Modifica lista</summary>
-      <form hx-post="/ui/lists/{{.List.ID}}" hx-target="#lists-panel" hx-swap="innerHTML" style="margin-top: 0.65rem;">
-        <div class="form-grid">
-          <div class="field">
-            <label for="list-name-{{.List.ID}}">Nome</label>
-            <input id="list-name-{{.List.ID}}" type="text" name="name" value="{{.List.Name}}" required>
-          </div>
-          <div class="field">
-            <label for="list-url-{{.List.ID}}">URL base</label>
-            <input id="list-url-{{.List.ID}}" type="url" name="base_url" value="{{.List.BaseURL}}" required>
-          </div>
-          <div class="field">
-            <label for="list-user-{{.List.ID}}">Username</label>
-            <input id="list-user-{{.List.ID}}" type="text" name="username" value="{{.List.Username}}" required>
-          </div>
-          <div class="field">
-            <label for="list-pass-{{.List.ID}}">Nuova password (opzionale)</label>
-            <input id="list-pass-{{.List.ID}}" type="password" name="password" value="" autocomplete="new-password" placeholder="Lascia vuoto per mantenere">
-          </div>
-          <div class="field">
-            <label for="list-conns-{{.List.ID}}">Max connessioni (0 = auto)</label>
-            <input id="list-conns-{{.List.ID}}" type="number" name="max_conns" min="0" value="{{.List.MaxConns}}">
-          </div>
-          <div class="field-check">
-            <input id="list-en-{{.List.ID}}" type="checkbox" name="enabled" value="1" {{if .List.Enabled}}checked{{end}}>
-            <label for="list-en-{{.List.ID}}">Lista abilitata</label>
-          </div>
+    <form id="ledit-{{.List.ID}}" hidden hx-post="/ui/lists/{{.List.ID}}" hx-target="#lists-panel" hx-swap="innerHTML" style="margin-top: 14px;">
+      <input type="hidden" name="kind" value="{{if $m3u}}m3u{{else}}xtream{{end}}">
+      <div class="form-grid">
+        <div class="field">
+          <label for="list-name-{{.List.ID}}">Nome</label>
+          <input id="list-name-{{.List.ID}}" type="text" name="name" value="{{.List.Name}}" required>
         </div>
-        <div class="actions" style="margin-top: 0.75rem;">
-          <button type="submit" class="btn btn-primary btn-sm">Salva modifiche</button>
+        {{if $m3u}}
+        <div class="field">
+          <label for="list-pl-{{.List.ID}}">Nuovo indirizzo della playlist</label>
+          <input id="list-pl-{{.List.ID}}" type="url" name="playlist_url" placeholder="Vuoto = invariato" autocomplete="off">
         </div>
-      </form>
-    </details>
+        <div class="field">
+          <label for="list-epg-{{.List.ID}}">Guida TV (XMLTV)</label>
+          <input id="list-epg-{{.List.ID}}" type="url" name="epg_url" placeholder="{{if .List.EPGURL}}Vuoto = invariata{{else}}Facoltativa{{end}}" autocomplete="off">
+          {{if .List.EPGURL}}<label class="field-check" style="font-weight: 400;"><input type="checkbox" name="epg_clear" value="1"> Togli la guida</label>{{end}}
+        </div>
+        {{else}}
+        <div class="field">
+          <label for="list-url-{{.List.ID}}">Server</label>
+          <input id="list-url-{{.List.ID}}" type="url" name="base_url" value="{{.List.BaseURL}}" required>
+        </div>
+        <div class="field">
+          <label for="list-user-{{.List.ID}}">Utente</label>
+          <input id="list-user-{{.List.ID}}" type="text" name="username" value="{{.List.Username}}" required autocapitalize="none">
+        </div>
+        <div class="field">
+          <label for="list-pass-{{.List.ID}}">Nuova password</label>
+          <input id="list-pass-{{.List.ID}}" type="password" name="password" autocomplete="new-password" placeholder="Vuoto = invariata">
+        </div>
+        {{end}}
+        <div class="field">
+          <label for="list-conns-{{.List.ID}}">Connessioni{{if not $m3u}} (0 = quelle dell'abbonamento){{end}}</label>
+          <input id="list-conns-{{.List.ID}}" type="number" name="max_conns" min="{{if $m3u}}1{{else}}0{{end}}" value="{{if and $m3u (eq .List.MaxConns 0)}}1{{else}}{{.List.MaxConns}}{{end}}">
+        </div>
+      </div>
+      <div class="actions" style="margin-top: 10px;">
+        <label class="field-check"><input type="checkbox" name="enabled" value="1" {{if .List.Enabled}}checked{{end}}> Attiva</label>
+        <button type="submit" class="btn btn-primary btn-sm" style="margin-left: auto;">Salva</button>
+      </div>
+    </form>
   </article>
   {{end}}
-  {{else}}
-  <p class="muted">Nessuna lista configurata.</p>
-  {{end}}
-</section>
+</div>
+{{else}}
+<p class="empty">Nessuna lista: aggiungi qui sotto l'account del provider o una playlist M3U.</p>
+{{end}}
 
-<section class="card" aria-labelledby="lists-add-h">
-  <h2 id="lists-add-h">Aggiungi nuova lista</h2>
-  <form hx-post="/ui/lists" hx-target="#lists-panel" hx-swap="innerHTML">
+<section class="card" style="margin-top: 16px;">
+  <div class="card-header"><h2>Nuova lista</h2></div>
+  <form hx-post="/ui/lists" hx-target="#lists-panel" hx-swap="innerHTML" data-kind-form>
+    <div class="mode-choice">
+      <label>
+        <input type="radio" name="kind" value="xtream" checked>
+        <div><strong>Account Xtream</strong><span>Server, utente e password del provider. Ci sono categorie, film, serie con le stagioni e la guida.</span></div>
+      </label>
+      <label>
+        <input type="radio" name="kind" value="m3u">
+        <div><strong>Playlist M3U</strong><span>Solo l'indirizzo di un file .m3u o .m3u8. Le serie compaiono come film.</span></div>
+      </label>
+    </div>
     <div class="form-grid">
       <div class="field">
         <label for="new-list-name">Nome</label>
-        <input id="new-list-name" type="text" name="name" placeholder="es. Principale" required>
+        <input id="new-list-name" type="text" name="name" placeholder="Principale" required>
       </div>
-      <div class="field">
-        <label for="new-list-url">URL base provider</label>
-        <input id="new-list-url" type="url" name="base_url" placeholder="provider.example:80" required>
+      <div class="field" data-kind="xtream">
+        <label for="new-list-url">Server</label>
+        <input id="new-list-url" type="url" name="base_url" placeholder="provider.example:80">
       </div>
-      <div class="field">
-        <label for="new-list-user">Username</label>
-        <input id="new-list-user" type="text" name="username" required>
+      <div class="field" data-kind="xtream">
+        <label for="new-list-user">Utente</label>
+        <input id="new-list-user" type="text" name="username" autocapitalize="none">
       </div>
-      <div class="field">
+      <div class="field" data-kind="xtream">
         <label for="new-list-pass">Password</label>
-        <input id="new-list-pass" type="password" name="password" autocomplete="new-password" required>
+        <input id="new-list-pass" type="password" name="password" autocomplete="new-password">
+      </div>
+      <div class="field" data-kind="m3u" hidden>
+        <label for="new-list-pl">Indirizzo della playlist</label>
+        <input id="new-list-pl" type="url" name="playlist_url" placeholder="indirizzo completo del file .m3u o .m3u8" autocomplete="off">
+      </div>
+      <div class="field" data-kind="m3u" hidden>
+        <label for="new-list-epg">Guida TV (XMLTV)</label>
+        <input id="new-list-epg" type="url" name="epg_url" placeholder="Facoltativa: se la playlist la dichiara la trovo da solo" autocomplete="off">
       </div>
       <div class="field">
-        <label for="new-list-conns">Max connessioni (0 = auto)</label>
-        <input id="new-list-conns" type="number" name="max_conns" min="0" value="0">
-      </div>
-      <div class="field-check">
-        <input id="new-list-en" type="checkbox" name="enabled" value="1" checked>
-        <label for="new-list-en">Lista abilitata</label>
+        <label for="new-list-conns">Connessioni</label>
+        <input id="new-list-conns" type="number" name="max_conns" min="0" value="0" title="0 = quelle dell'abbonamento (Xtream), 1 per le playlist M3U">
       </div>
     </div>
-    <div class="actions" style="margin-top: 0.75rem;">
-      <button type="submit" class="btn btn-primary">Aggiungi lista</button>
+    <div class="actions" style="margin-top: 10px;">
+      <label class="field-check"><input type="checkbox" name="enabled" value="1" checked> Attiva</label>
+      <button type="submit" class="btn btn-primary" style="margin-left: auto;">Aggiungi lista</button>
     </div>
   </form>
 </section>

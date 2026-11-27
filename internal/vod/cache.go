@@ -47,6 +47,7 @@ type Item struct {
 	UpstreamID string
 	Ext        string
 	Title      string
+	SourceURL  string
 }
 
 // MovieItem constructs a cache Item for a catalog movie stream.
@@ -58,6 +59,7 @@ func MovieItem(s catalog.Stream) Item {
 		UpstreamID: s.UpstreamID,
 		Ext:        s.ContainerExt,
 		Title:      s.Name,
+		SourceURL:  s.SourceURL,
 	}
 }
 
@@ -521,6 +523,9 @@ func (c *Cache) Prefetch(ctx context.Context, it Item, ttl time.Duration) error 
 		}
 		if it.Ext != "" && e.item.Ext == "" {
 			e.item.Ext = it.Ext
+		}
+		if it.SourceURL != "" {
+			e.item.SourceURL = it.SourceURL
 		}
 	}
 	e.prefetched = true

@@ -48,6 +48,23 @@ func TestListStringRedactsCredentials(t *testing.T) {
 			t.Errorf("rendered output %q leaks Password", rendered)
 		}
 	}
+
+	m3u := List{
+		ID:          43,
+		Name:        "M3U",
+		Kind:        ListM3U,
+		PlaylistURL: "http://m3u.example.invalid/m3uSecretUser/m3uSecretPass/playlist.m3u8?username=qSecretUser&password=qSecretPass",
+		EPGURL:      "http://m3u.example.invalid/xmltv.php?username=epgSecretUser&password=epgSecretPass",
+		MaxConns:    1,
+		Enabled:     true,
+	}
+	for _, rendered := range []string{fmt.Sprint(m3u), fmt.Sprintf("%+v", m3u), fmt.Sprintf("%#v", m3u)} {
+		for _, secret := range []string{"m3uSecretUser", "m3uSecretPass", "qSecretUser", "qSecretPass", "epgSecretUser", "epgSecretPass", m3u.PlaylistURL} {
+			if strings.Contains(rendered, secret) {
+				t.Errorf("rendered M3U list %q leaks %q", rendered, secret)
+			}
+		}
+	}
 }
 
 func TestProfileStringRedactsCredentials(t *testing.T) {

@@ -133,6 +133,24 @@
       return;
     }
     if (ev.target.closest("#monitor-stop")) { stop(); }
+    var copy = ev.target.closest("[data-copy-link]");
+    if (copy) {
+      ev.preventDefault();
+      // The link carries the profile password: ask for it only now, never embed it in the page.
+      fetch(copy.getAttribute("data-copy-link"), { cache: "no-store" }).then(function (r) {
+        if (!r.ok) throw new Error(r.status);
+        return r.text();
+      }).then(function (link) {
+        var label = copy.textContent;
+        var done = function () { copy.textContent = "Copiato"; setTimeout(function () { copy.textContent = label; }, 1800); };
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(link).then(done, function () { window.prompt("Copia il link:", link); });
+        } else {
+          window.prompt("Copia il link:", link);
+        }
+      }).catch(function () { copy.textContent = "Errore"; });
+      return;
+    }
     var pick = ev.target.closest("[data-check-all]");
     if (pick) {
       // Select or clear every visible checkbox of a group, then let htmx send one request.
@@ -145,6 +163,29 @@
       pick.setAttribute("hx-vals", JSON.stringify({ visible: on ? "1" : "0", category_ids: ids.join(",") }));
     }
   }, true);
+
+  // New list form: show the fields of the chosen kind (Xtream account or M3U playlist).
+  function syncKindFields(form) {
+    var kind = (form.querySelector('input[name="kind"]:checked') || {}).value || "xtream";
+    form.querySelectorAll("[data-kind]").forEach(function (f) {
+      var on = f.getAttribute("data-kind") === kind;
+      f.hidden = !on;
+      f.querySelectorAll("input").forEach(function (i) { i.disabled = !on; });
+    });
+    var conns = form.querySelector('input[name="max_conns"]');
+    if (conns && kind === "m3u" && conns.value === "0") conns.value = "1";
+    if (conns && kind === "xtream" && conns.value === "1") conns.value = "0";
+  }
+  document.addEventListener("change", function (ev) {
+    var form = ev.target.closest("[data-kind-form]");
+    if (form && ev.target.name === "kind") syncKindFields(form);
+  });
+  document.addEventListener("htmx:afterSwap", function () {
+    document.querySelectorAll("[data-kind-form]").forEach(syncKindFields);
+  });
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("[data-kind-form]").forEach(syncKindFields);
+  });
 
   document.addEventListener("input", function (ev) {
     if (ev.target.matches("[data-filter]")) filterList(ev.target);

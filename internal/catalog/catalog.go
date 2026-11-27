@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/gnespolino/iptv-proxy/internal/redact"
 )
 
 // Kind is the type of a catalog element.
@@ -31,17 +33,29 @@ func (k Kind) Valid() bool {
 // ListID identifies an upstream IPTV list.
 type ListID int64
 
-// List is an upstream Xtream Codes account.
+// ListKind is the type of an upstream IPTV list.
+type ListKind string
+
+// Upstream list kinds. The zero value is treated as ListXtream.
+const (
+	ListXtream ListKind = "xtream"
+	ListM3U    ListKind = "m3u"
+)
+
+// List is an upstream Xtream Codes account or a plain M3U playlist.
 type List struct {
-	ID        ListID
-	Name      string // short name used as category prefix, e.g. "A"
-	BaseURL   string // e.g. "http://provider.example:80"
-	Username  string
-	Password  string
-	MaxConns  int // 0 = use the value reported by the upstream account
-	Enabled   bool
-	SyncedAt  time.Time
-	LastError string
+	ID          ListID
+	Name        string   // short name used as category prefix, e.g. "A"
+	Kind        ListKind // "" or ListXtream | ListM3U
+	BaseURL     string   // e.g. "http://provider.example:80"
+	Username    string
+	Password    string
+	PlaylistURL string
+	EPGURL      string
+	MaxConns    int // 0 = use the value reported by the upstream account (or 1 for M3U)
+	Enabled     bool
+	SyncedAt    time.Time
+	LastError   string
 }
 
 // String returns a description of the list without credentials.
@@ -50,8 +64,12 @@ func (l List) String() string {
 	if !l.SyncedAt.IsZero() {
 		synced = l.SyncedAt.UTC().Format(time.RFC3339)
 	}
-	return fmt.Sprintf("List{ID:%d Name:%q BaseURL:%q MaxConns:%d Enabled:%t SyncedAt:%s}",
-		l.ID, l.Name, l.BaseURL, l.MaxConns, l.Enabled, synced)
+	kind := l.Kind
+	if kind == "" {
+		kind = ListXtream
+	}
+	return fmt.Sprintf("List{ID:%d Name:%q Kind:%q BaseURL:%q PlaylistURL:%q EPGURL:%q MaxConns:%d Enabled:%t SyncedAt:%s}",
+		l.ID, l.Name, kind, redact.URL(l.BaseURL), redact.URL(l.PlaylistURL), redact.URL(l.EPGURL), l.MaxConns, l.Enabled, synced)
 }
 
 // GoString keeps credentials out of %#v as well.
@@ -82,6 +100,7 @@ type Stream struct {
 	Logo         string
 	EPGChannelID string // tvg-id / epg_channel_id
 	ContainerExt string // "ts" for live, "mp4"/"mkv"/... for movies
+	SourceURL    string // direct media URL for plain M3U lists; empty for Xtream
 	AddedAt      time.Time
 	Hidden       bool
 	Favorite     bool
@@ -135,6 +154,7 @@ type SnapCategory struct {
 type SnapStream struct {
 	Kind                                                                   Kind
 	UpstreamID, CategoryUpstreamID, Name, Logo, EPGChannelID, ContainerExt string
+	SourceURL                                                              string
 	AddedAt                                                                time.Time
 	Extra                                                                  json.RawMessage
 }

@@ -1,0 +1,17 @@
+﻿#EXTM3U url-tvg="http://epg.example.invalid/guide.xml.gz"
+#EXTINF:-1 tvg-id="rai1.it" tvg-name="Rai 1" tvg-logo="https://img.example.invalid/rai1.png" group-title="Nazionali",Rai 1 HD
+http://cdn-a.example.invalid/live/fakeuser/fakepass/101.ts
+#EXTINF:-1 tvg-id="rai2.it" tvg-name="Rai 2" tvg-logo="https://img.example.invalid/rai2.png",Rai 2 Senza Gruppo
+http://CDN-B.Example.Invalid:8080/streams/rai2#frag1
+#EXTINF:-1 tvg-id="rai2dup.it" group-title="Duplicati",Rai 2 Duplicato
+HTTP://cdn-b.example.invalid:8080/streams/rai2#frag2
+#EXTINF:-1 tvg-id="hls1.it" group-title="Solo HLS",Canale HLS 1
+http://hls.example.invalid/live/ch1/index.m3u8
+#EXTINF:-1 tvg-id="hls2.it" group-title="Nazionali",Canale HLS 2
+http://hls.example.invalid/live/ch2/master.m3u8?token=fakesecret
+#EXTINF:-1 tvg-logo="https://img.example.invalid/film1.jpg" group-title="Cinema",Film Da Path
+http://vod.example.invalid/movie/fakeuser/fakepass/501.mp4
+#EXTINF:-1 tvg-logo="https://img.example.invalid/film2.jpg" group-title="Cinema",Film Da Estensione
+http://files.example.invalid/archive/classic_film.mkv
+#EXTINF:-1 tvg-logo="https://img.example.invalid/ep1.jpg" group-title="Serie TV",Serie S01E01
+http://vod.example.invalid/series/fakeuser/fakepass/9001.avi

@@ -120,6 +120,12 @@ func (u *uiHandler) streamEndpoints(r *http.Request) (serverURL, port, lanURL st
 	}
 	serverURL = "http://" + net.JoinHostPort(host, port)
 
+	if pub := u.c.Config.PublicURL; pub != "" {
+		if pub == serverURL {
+			return serverURL, port, ""
+		}
+		return serverURL, port, pub
+	}
 	if lanIP := detectLANIPv4(); lanIP != "" && lanIP != host {
 		lanURL = "http://" + net.JoinHostPort(lanIP, port)
 	}

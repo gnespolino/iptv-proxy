@@ -33,6 +33,7 @@ type Config struct {
 	AdminPassword     string        // IPTVP_ADMIN_PASSWORD, required (error if empty)
 	BootstrapListURL  string        // IPTVP_BOOTSTRAP_LIST_URL, optional get.php or Xtream base URL
 	BootstrapProfiles string        // IPTVP_BOOTSTRAP_PROFILES, optional comma-separated name:username:password
+	PublicURL         string        // IPTVP_PUBLIC_URL, optional: how the TVs reach the stream listener, e.g. http://192.168.1.10:8095
 	LogFormat         string        // IPTVP_LOG_FORMAT: "text" | "json", default "text"
 	LogLevel          slog.Level    // IPTVP_LOG_LEVEL: debug|info|warn|error, default info
 }
@@ -160,6 +161,14 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	cfg.BootstrapProfiles = strings.TrimSpace(getenv("IPTVP_BOOTSTRAP_PROFILES"))
+
+	if v := strings.TrimRight(strings.TrimSpace(getenv("IPTVP_PUBLIC_URL")), "/"); v != "" {
+		u, err := url.Parse(v)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Config{}, fmt.Errorf("IPTVP_PUBLIC_URL must be a valid http or https URL")
+		}
+		cfg.PublicURL = v
+	}
 
 	if v := strings.TrimSpace(getenv("IPTVP_LOG_FORMAT")); v != "" {
 		switch strings.ToLower(v) {

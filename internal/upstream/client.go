@@ -1,19 +1,23 @@
 package upstream
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
@@ -42,6 +46,7 @@ type AccountInfo struct {
 type Options struct {
 	HTTPClient *http.Client // nil = default client with 10s connect/header timeout and no body timeout
 	UserAgent  string       // "" = "IPTVExtreme"
+	Logger     *slog.Logger // nil = slog.Default()
 }
 
 // StreamResponse holds an opened upstream media stream and its response metadata.
@@ -55,13 +60,17 @@ type StreamResponse struct {
 	FinalURL      string // already redacted, for logs/diagnostics only
 }
 
-// Client talks to a single Xtream Codes upstream provider list.
+// Client talks to a single Xtream Codes or plain M3U upstream provider list.
 type Client struct {
 	list         catalog.List
 	baseURL      string
 	userAgent    string
+	logger       *slog.Logger
 	apiClient    *http.Client
 	streamClient *http.Client
+
+	mu             sync.Mutex
+	playlistEPGURL string
 }
 
 // New constructs a Client for list l.
@@ -69,6 +78,10 @@ func New(l catalog.List, opt Options) *Client {
 	ua := opt.UserAgent
 	if ua == "" {
 		ua = defaultUserAgent
+	}
+	lg := opt.Logger
+	if lg == nil {
+		lg = slog.Default()
 	}
 
 	baseClient := opt.HTTPClient
@@ -101,9 +114,22 @@ func New(l catalog.List, opt Options) *Client {
 		list:         l,
 		baseURL:      strings.TrimRight(l.BaseURL, "/"),
 		userAgent:    ua,
+		logger:       lg,
 		apiClient:    baseClient,
 		streamClient: &streamClient,
 	}
+}
+
+func (c *Client) isM3U() bool {
+	return c.list.Kind == catalog.ListM3U
+}
+
+// PlaylistEPGURL returns the url-tvg (or x-tvg-url) attribute found in the #EXTM3U
+// header during the last Snapshot call on an M3U list.
+func (c *Client) PlaylistEPGURL() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.playlistEPGURL
 }
 
 func defaultHTTPClient() *http.Client {
@@ -165,7 +191,17 @@ func (c *Client) doGet(ctx context.Context, client *http.Client, rawURL, rangeHe
 }
 
 // AccountInfo queries player_api.php without an action and parses user/server info.
+// For plain M3U lists, it makes no network call and reports Status "Active" and MaxConnections = max(l.MaxConns, 1).
 func (c *Client) AccountInfo(ctx context.Context) (AccountInfo, error) {
+	if c.isM3U() {
+		if err := ctx.Err(); err != nil {
+			return AccountInfo{}, err
+		}
+		return AccountInfo{
+			Status:         "Active",
+			MaxConnections: max(c.list.MaxConns, 1),
+		}, nil
+	}
 	resp, err := c.doGet(ctx, c.apiClient, c.playerAPIURL("", nil), "")
 	if err != nil {
 		return AccountInfo{}, err
@@ -226,8 +262,11 @@ func (c *Client) AccountInfo(ctx context.Context) (AccountInfo, error) {
 }
 
 // Snapshot fetches all categories, live streams, VOD streams and series from the
-// Xtream API in 6 sequential calls, streaming each JSON array element by element.
+// Xtream API in 6 sequential calls (or streams PlaylistURL for plain M3U lists).
 func (c *Client) Snapshot(ctx context.Context) (catalog.Snapshot, error) {
+	if c.isM3U() {
+		return c.snapshotPlainM3U(ctx)
+	}
 	var snap catalog.Snapshot
 
 	liveCats, err := c.fetchCategories(ctx, "get_live_categories", catalog.KindLive)
@@ -423,6 +462,9 @@ func (c *Client) fetchSeries(ctx context.Context) ([]catalog.SnapSeries, error) 
 // SeriesInfo fetches get_series_info and returns the parsed episodes along with
 // the full raw upstream JSON payload (info + seasons + episodes).
 func (c *Client) SeriesInfo(ctx context.Context, upstreamSeriesID string) ([]catalog.SnapEpisode, json.RawMessage, error) {
+	if c.isM3U() {
+		return nil, nil, ErrNotSupported
+	}
 	q := url.Values{}
 	q.Set("series_id", upstreamSeriesID)
 
@@ -497,6 +539,9 @@ func (c *Client) SeriesInfo(ctx context.Context, upstreamSeriesID string) ([]cat
 
 // VODInfo fetches the raw JSON response of get_vod_info.
 func (c *Client) VODInfo(ctx context.Context, upstreamVODID string) (json.RawMessage, error) {
+	if c.isM3U() {
+		return nil, ErrNotSupported
+	}
 	q := url.Values{}
 	q.Set("vod_id", upstreamVODID)
 	return c.fetchRawJSON(ctx, "get_vod_info", q)
@@ -504,6 +549,9 @@ func (c *Client) VODInfo(ctx context.Context, upstreamVODID string) (json.RawMes
 
 // ShortEPG fetches the raw JSON response of get_short_epg.
 func (c *Client) ShortEPG(ctx context.Context, upstreamStreamID string, limit int) (json.RawMessage, error) {
+	if c.isM3U() {
+		return nil, ErrNotSupported
+	}
 	q := url.Values{}
 	q.Set("stream_id", upstreamStreamID)
 	if limit > 0 {
@@ -532,8 +580,21 @@ func (c *Client) fetchRawJSON(ctx context.Context, action string, extra url.Valu
 	return json.RawMessage(body), nil
 }
 
-// XMLTV opens the xmltv.php response stream. The caller must close the returned ReadCloser.
+// XMLTV opens the xmltv.php response stream (or EPGURL for plain M3U lists).
+// The caller must close the returned ReadCloser.
 func (c *Client) XMLTV(ctx context.Context) (io.ReadCloser, error) {
+	if c.isM3U() {
+		epgURL := strings.TrimSpace(c.list.EPGURL)
+		if epgURL == "" {
+			return nil, ErrNotSupported
+		}
+		resp, err := c.doGet(ctx, c.apiClient, epgURL, "")
+		if err != nil {
+			return nil, err
+		}
+		return wrapXMLTVBody(resp, epgURL)
+	}
+
 	q := url.Values{}
 	q.Set("username", c.list.Username)
 	q.Set("password", c.list.Password)
@@ -546,6 +607,57 @@ func (c *Client) XMLTV(ctx context.Context) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
+type gzipReadCloser struct {
+	gz   *gzip.Reader
+	body io.Closer
+}
+
+func (g *gzipReadCloser) Read(p []byte) (int, error) { return g.gz.Read(p) }
+
+func (g *gzipReadCloser) Close() error {
+	return errors.Join(g.gz.Close(), g.body.Close())
+}
+
+type readerCloser struct {
+	io.Reader
+	io.Closer
+}
+
+func wrapXMLTVBody(resp *http.Response, reqURL string) (io.ReadCloser, error) {
+	headerGzip := strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip")
+	gzPath := hasGZExt(reqURL)
+	if !gzPath && resp.Request != nil && resp.Request.URL != nil {
+		gzPath = hasGZExt(resp.Request.URL.String())
+	}
+	if !headerGzip && !gzPath {
+		return resp.Body, nil
+	}
+
+	br := bufio.NewReaderSize(resp.Body, 32*1024)
+	if resp.Uncompressed && !headerGzip {
+		// Standard http.Transport already uncompressed Content-Encoding: gzip;
+		// only gunzip again if the payload still starts with gzip magic bytes.
+		magic, err := br.Peek(2)
+		if err != nil || magic[0] != 0x1f || magic[1] != 0x8b {
+			return readerCloser{Reader: br, Closer: resp.Body}, nil
+		}
+	}
+	gz, err := gzip.NewReader(br)
+	if err != nil {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("upstream: gunzip xmltv: %w", err)
+	}
+	return &gzipReadCloser{gz: gz, body: resp.Body}, nil
+}
+
+func hasGZExt(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return strings.HasSuffix(strings.ToLower(raw), ".gz")
+	}
+	return strings.HasSuffix(strings.ToLower(u.Path), ".gz")
+}
+
 // OpenStream opens a live channel (kind=live, ext="ts"), movie (kind=movie) or
 // series episode (kind=series, upstreamID=episode id). rangeHeader "" sends no Range header.
 func (c *Client) OpenStream(ctx context.Context, kind catalog.Kind, upstreamID, ext, rangeHeader string) (StreamResponse, error) {
@@ -553,13 +665,21 @@ func (c *Client) OpenStream(ctx context.Context, kind catalog.Kind, upstreamID, 
 	if err != nil {
 		return StreamResponse{}, err
 	}
+	return c.OpenURL(ctx, streamURL, rangeHeader)
+}
 
-	resp, err := c.doGet(ctx, c.streamClient, streamURL, rangeHeader)
+// OpenURL opens a direct media URL following up to 5 redirects, applying timeouts
+// only to connection/headers, returning typed HTTP status errors and redacting URLs.
+func (c *Client) OpenURL(ctx context.Context, rawURL, rangeHeader string) (StreamResponse, error) {
+	if strings.TrimSpace(rawURL) == "" {
+		return StreamResponse{}, errors.New("upstream: empty stream URL")
+	}
+	resp, err := c.doGet(ctx, c.streamClient, rawURL, rangeHeader)
 	if err != nil {
 		return StreamResponse{}, err
 	}
 
-	finalURL := streamURL
+	finalURL := rawURL
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}

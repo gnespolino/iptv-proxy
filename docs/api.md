@@ -7,7 +7,7 @@ L'API di amministrazione gira sul listener admin (default `127.0.0.1:8096`, espo
 - **HTTP Basic** con `IPTVP_ADMIN_USER` e `IPTVP_ADMIN_PASSWORD` su tutti gli endpoint **tranne** `GET /healthz`.
 - **Protezione mutazioni**: le richieste `POST`, `PUT`, `PATCH` e `DELETE` richiedono `Content-Type: application/json` (oppure `application/x-www-form-urlencoded` con header `HX-Request`, usato dalla UI htmx). In caso contrario rispondono `415 Unsupported Media Type`.
 - **Errori**: sempre JSON nel formato `{"error":"..."}` con codici coerenti (`400`, `401`, `404`, `409`, `415`, `502`, `503`).
-- **Password mai esposte**: liste e profili restituiscono `"has_password": true` e non includono mai la password in chiaro. In `PUT`, una password vuota (`""`) mantiene quella salvata.
+- **Password e URL segreti mai esposti**: liste e profili restituiscono `"has_password": true` e non includono mai la password in chiaro. Per le liste M3U (`"kind": "m3u"`), `"playlist_url"` è sempre mascherato tramite `redact.URL` ed è accompagnato da `"has_playlist_url": true`. In `PUT`, una `password` vuota (per `xtream`) o un `playlist_url` vuoto (per `m3u`) mantiene il valore salvato.
 - **Paginazione**: le collezioni grandi (`/categories`, `/streams`, `/series`, `/search`) supportano `?limit=&offset=` (default `100`, massimo `1000`).
 
 Negli esempi seguenti assumiamo:
@@ -25,10 +25,10 @@ AUTH="admin:changeme"
 |---|---|
 | `GET /healthz` | Healthcheck senza autenticazione (`ok`) |
 | `GET /api/v1/status` | Versione, uptime, uso cache VOD, slot per lista, sessioni live, stato sync ed EPG |
-| `GET /api/v1/lists` | Elenco liste upstream |
-| `POST /api/v1/lists` | Crea una lista upstream |
-| `GET /api/v1/lists/{id}` | Dettaglio di una lista |
-| `PUT /api/v1/lists/{id}` | Aggiorna una lista (`password: ""` mantiene quella esistente) |
+| `GET /api/v1/lists` | Elenco liste upstream (`xtream` e `m3u`) |
+| `POST /api/v1/lists` | Crea una lista upstream (`kind`: `xtream` default, oppure `m3u`) |
+| `GET /api/v1/lists/{id}` | Dettaglio di una lista (`playlist_url` redatto, `has_playlist_url`) |
+| `PUT /api/v1/lists/{id}` | Aggiorna una lista (`password: ""` o `playlist_url: ""` mantiene il valore esistente) |
 | `DELETE /api/v1/lists/{id}` | Elimina una lista e il suo catalogo |
 | `POST /api/v1/lists/{id}/sync` | Avvia subito il sync del catalogo (`409` se già in corso) |
 | `POST /api/v1/lists/{id}/epg` | Avvia subito l'aggiornamento EPG della lista |
@@ -71,15 +71,26 @@ curl -u "$AUTH" "$BASE/api/v1/status"
 ### Liste upstream
 
 ```bash
-# Crea una lista
+# Crea una lista Xtream (kind: "xtream" è il default)
 curl -u "$AUTH" -X POST "$BASE/api/v1/lists" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Principale",
+    "kind": "xtream",
     "base_url": "http://provider.example.invalid:80",
     "username": "demo_user",
     "password": "demo_password",
     "max_conns": 1
+  }'
+
+# Crea una lista M3U pura (base_url/username/password ignorati; max_conns predefinito 1)
+curl -u "$AUTH" -X POST "$BASE/api/v1/lists" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Lista M3U",
+    "kind": "m3u",
+    "playlist_url": "http://playlist.example.invalid/demo_user/demo_password/playlist.m3u8",
+    "epg_url": "http://epg.example.invalid/guide.xml.gz"
   }'
 
 # Aggiorna nome senza cambiare password

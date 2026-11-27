@@ -1,11 +1,14 @@
 package app_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -544,5 +547,260 @@ func TestCategoryVisibility(t *testing.T) {
 	resp, _ := e.readSome("/live/camera/c1/"+other+".ts", 1, nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("stream outside the profile's categories: %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestPlaylistExport(t *testing.T) {
+	e := newEnv(t, fake.Options{})
+	viaGet := string(e.get("/get.php?username=salotto&password=s1&type=m3u_plus&output=ts"))
+	viaPath := string(e.get("/playlist/salotto/s1.m3u"))
+	if viaGet != viaPath {
+		t.Fatal("/playlist/<u>/<p>.m3u differs from get.php")
+	}
+	first, _, _ := strings.Cut(viaPath, "\n")
+	if !strings.HasPrefix(first, "#EXTM3U url-tvg=\"") || !strings.Contains(first, "/xmltv.php?username=salotto&password=s1") {
+		t.Fatalf("header without the guide: %q", first)
+	}
+	if !strings.Contains(viaPath, `tvg-chno="1"`) {
+		t.Fatal("live channels without tvg-chno")
+	}
+	liveOnly := string(e.get("/playlist/salotto/s1.m3u8?kinds=live"))
+	if strings.Contains(liveOnly, "/movie/") || !strings.Contains(liveOnly, "/live/salotto/s1/") {
+		t.Fatal("kinds=live still lists films, or no channels")
+	}
+	resp, err := http.Get(e.srv.URL + "/playlist/salotto/wrong.m3u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong password: %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestPlainM3UEndToEndAndEPG(t *testing.T) {
+	movieData := make([]byte, 64<<10)
+	for i := range movieData {
+		movieData[i] = byte((i*37 + 0xA5) & 0xFF)
+	}
+
+	now := time.Now().UTC()
+	xmltvBody := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <channel id="rai1.m3u.it"><display-name>Rai 1 M3U</display-name></channel>
+  <programme start="%s" stop="%s" channel="rai1.m3u.it">
+    <title lang="it">Telegiornale M3U</title>
+    <desc lang="it">Edizione principale</desc>
+  </programme>
+</tv>`,
+		now.Add(-15*time.Minute).Format("20060102150405 +0000"),
+		now.Add(45*time.Minute).Format("20060102150405 +0000"),
+	)
+	var gzXML bytes.Buffer
+	gzw := gzip.NewWriter(&gzXML)
+	_, _ = gzw.Write([]byte(xmltvBody))
+	_ = gzw.Close()
+	gzXMLBytes := gzXML.Bytes()
+
+	stopStreams := make(chan struct{})
+	var m3uSrv *httptest.Server
+	m3uSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fakeuser/fakepass/playlist.m3u8":
+			w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
+			fmt.Fprintf(w, "\uFEFF#EXTM3U url-tvg=\"%s/guide.xml.gz\"\r\n"+
+				"#EXTINF:-1 tvg-id=\"rai1.m3u.it\" tvg-logo=\"http://img.invalid/r1.png\" group-title=\"Nazionali\",Rai 1 M3U\r\n"+
+				"%s/live/ch1.ts\r\n"+
+				"#EXTINF:-1 tvg-id=\"rai2.m3u.it\" group-title=\"Nazionali\",Rai 2 M3U\r\n"+
+				"%s/live/ch2.ts\r\n"+
+				"#EXTINF:-1 group-title=\"HLS\",Scartato HLS\r\n"+
+				"%s/hls/ch3.m3u8\r\n"+
+				"#EXTINF:-1 tvg-logo=\"http://img.invalid/f1.jpg\" group-title=\"Cinema\",Il Postino\r\n"+
+				"%s/vod/postino.mp4\r\n",
+				m3uSrv.URL, m3uSrv.URL, m3uSrv.URL, m3uSrv.URL, m3uSrv.URL,
+			)
+		case "/guide.xml.gz":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(gzXMLBytes)
+		case "/live/ch1.ts", "/live/ch2.ts":
+			w.Header().Set("Content-Type", "video/mp2t")
+			w.WriteHeader(http.StatusOK)
+			fl, _ := w.(http.Flusher)
+			ts := fake.NewTS(3000)
+			if _, err := w.Write(ts.Next(4 * time.Second)); err != nil {
+				return
+			}
+			if fl != nil {
+				fl.Flush()
+			}
+			tk := time.NewTicker(80 * time.Millisecond)
+			defer tk.Stop()
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-stopStreams:
+					return
+				case <-tk.C:
+					if _, err := w.Write(ts.Next(80 * time.Millisecond)); err != nil {
+						return
+					}
+					if fl != nil {
+						fl.Flush()
+					}
+				}
+			}
+		case "/vod/postino.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "postino.mp4", time.Time{}, bytes.NewReader(movieData))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(func() {
+		close(stopStreams)
+		m3uSrv.Close()
+	})
+
+	dir := t.TempDir()
+	var logBuf bytes.Buffer
+	lg := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	cfg := config.Config{
+		DataDir:           dir,
+		DBPath:            dir + "/iptv.db",
+		VODCacheDir:       dir + "/vod",
+		VODCacheMaxGB:     1,
+		LiveDelay:         500 * time.Millisecond,
+		LiveBuffer:        15 * time.Second,
+		LiveLinger:        500 * time.Millisecond,
+		SyncInterval:      time.Hour,
+		EPGInterval:       time.Hour,
+		BootstrapListURL:  m3uSrv.URL + "/fakeuser/fakepass/playlist.m3u8",
+		BootstrapProfiles: "Salotto:salotto:s1,Camera:camera:c1",
+	}
+
+	ctx := context.Background()
+	c, err := app.Build(ctx, cfg, lg)
+	if err != nil {
+		t.Fatalf("app.Build: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	// Bootstrap created a plain M3U list with arbiter capacity 1.
+	l, err := c.Store.GetList(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetList: %v", err)
+	}
+	if l.Kind != catalog.ListM3U {
+		t.Fatalf("bootstrapped list Kind = %q, want %q", l.Kind, catalog.ListM3U)
+	}
+	if got := c.Arbiter.Capacity(1); got != 1 {
+		t.Fatalf("initial arbiter capacity = %d, want 1", got)
+	}
+
+	// Sync populates catalog, keeps arbiter capacity 1, and saves url-tvg into EPGURL.
+	if err := c.Sync.SyncNow(ctx, 1); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if got := c.Arbiter.Capacity(1); got != 1 {
+		t.Fatalf("arbiter capacity after sync = %d, want 1", got)
+	}
+	l, err = c.Store.GetList(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetList after sync: %v", err)
+	}
+	if l.EPGURL != m3uSrv.URL+"/guide.xml.gz" {
+		t.Fatalf("EPGURL after sync = %q, want %q", l.EPGURL, m3uSrv.URL+"/guide.xml.gz")
+	}
+
+	// EPGRefresher imports the gzipped XMLTV from the discovered EPGURL.
+	if err := c.EPGRefresher.RefreshNow(ctx, 1); err != nil {
+		t.Fatalf("EPGRefresher.RefreshNow: %v", err)
+	}
+
+	srv := httptest.NewServer(c.StreamHandler())
+	t.Cleanup(srv.Close)
+	e := &env{t: t, base: m3uSrv.URL, c: c, srv: srv, cl: &http.Client{Timeout: 20 * time.Second}, ctx: ctx}
+
+	lives := decode[[]item](t, e.api("salotto", "s1", "get_live_streams"))
+	if len(lives) != 2 {
+		t.Fatalf("live streams = %d (%v), want 2", len(lives), lives)
+	}
+	movies := decode[[]item](t, e.api("salotto", "s1", "get_vod_streams"))
+	if len(movies) != 1 {
+		t.Fatalf("vod streams = %d (%v), want 1", len(movies), movies)
+	}
+
+	// get_vod_info returns minimal info built from stream without logging WARN.
+	logBuf.Reset()
+	vinfo := decode[map[string]item](t, e.api("salotto", "s1", "get_vod_info", "vod_id", movies[0].s("stream_id")))
+	if vinfo["movie_data"].s("stream_id") != movies[0].s("stream_id") || vinfo["info"].s("name") != "Il Postino" {
+		t.Fatalf("unexpected get_vod_info: %v", vinfo)
+	}
+	if strings.Contains(logBuf.String(), "level=WARN") {
+		t.Fatalf("unexpected WARN on M3U get_vod_info: %s", logBuf.String())
+	}
+
+	// Full-text search and category visibility work on M3U lists too.
+	hits, err := c.Store.Search(ctx, "Postino", nil, []catalog.ListID{1}, 10)
+	if err != nil || len(hits) != 1 || hits[0].Name != "Il Postino" {
+		t.Fatalf("Search on M3U list: hits=%v err=%v", hits, err)
+	}
+
+	// XMLTV and ShortEPG serve the imported EPG programme.
+	xmlOut := e.get("/xmltv.php?username=salotto&password=s1")
+	if !strings.Contains(string(xmlOut), "Telegiornale M3U") {
+		t.Fatalf("expected imported programme in xmltv.php, got: %s", xmlOut)
+	}
+	shortEPG := decode[map[string][]item](t, e.api("salotto", "s1", "get_short_epg", "stream_id", lives[0].s("stream_id")))
+	if len(shortEPG["epg_listings"]) != 1 {
+		t.Fatalf("short epg listings = %d, want 1", len(shortEPG["epg_listings"]))
+	}
+
+	// Hold channel 1 open with Salotto: valid TS packets, and Camera on channel 2 gets 503.
+	liveCtx, cancelLive := context.WithCancel(ctx)
+	req1, _ := http.NewRequestWithContext(liveCtx, http.MethodGet, srv.URL+"/live/salotto/s1/"+lives[0].s("stream_id")+".ts", nil)
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		cancelLive()
+		t.Fatalf("open live ch1: %v", err)
+	}
+	tsBuf := make([]byte, 188*20)
+	if _, err := io.ReadFull(resp1.Body, tsBuf); err != nil {
+		_ = resp1.Body.Close()
+		cancelLive()
+		t.Fatalf("read live TS: %v", err)
+	}
+	if resp1.StatusCode != http.StatusOK || tsBuf[0] != 0x47 || tsBuf[188] != 0x47 {
+		_ = resp1.Body.Close()
+		cancelLive()
+		t.Fatalf("invalid TS response: status=%d b0=%#x b188=%#x", resp1.StatusCode, tsBuf[0], tsBuf[188])
+	}
+	go func() { _, _ = io.Copy(io.Discard, resp1.Body) }()
+
+	resp2, err := http.Get(srv.URL + "/live/camera/c1/" + lives[1].s("stream_id") + ".ts")
+	if err != nil {
+		_ = resp1.Body.Close()
+		cancelLive()
+		t.Fatalf("second client live ch2: %v", err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusServiceUnavailable {
+		_ = resp1.Body.Close()
+		cancelLive()
+		t.Fatalf("second client status = %d, want 503", resp2.StatusCode)
+	}
+
+	// Release Salotto's live stream, then request VOD movie with Range: bytes=100-199.
+	cancelLive()
+	_ = resp1.Body.Close()
+
+	moviePath := fmt.Sprintf("/movie/salotto/s1/%s.mp4", movies[0].s("stream_id"))
+	mResp, mBytes := e.readSome(moviePath, 100, map[string]string{"Range": "bytes=100-199"})
+	if mResp.StatusCode != http.StatusPartialContent || len(mBytes) != 100 {
+		t.Fatalf("movie Range status=%d len=%d, want 206 and 100", mResp.StatusCode, len(mBytes))
+	}
+	if !bytes.Equal(mBytes, movieData[100:200]) {
+		t.Fatalf("movie Range bytes mismatch")
 	}
 }

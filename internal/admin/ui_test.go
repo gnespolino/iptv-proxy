@@ -185,12 +185,12 @@ func TestUIPages200KeyElementsAndNoSecrets(t *testing.T) {
 		{
 			path: "/lists",
 			elements: []string{
-				"Liste configurate",
+				"Account Xtream",
 				upUser,
-				"Sync ora",
-				"Aggiorna EPG",
-				"Aggiungi nuova lista",
-				"Modifica lista",
+				"Aggiorna ora",
+				"Aggiorna guida",
+				"Aggiungi lista",
+				"Playlist M3U",
 			},
 		},
 		{
@@ -332,13 +332,13 @@ func TestUIListsAndProfilesCRUDAndActions(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /ui/lists/2/sync = %d: %s", resp.StatusCode, html)
 	}
-	assertContainsAll(t, "sync list", html, "Sincronizzazione catalogo completata", "Aggiunti:")
+	assertContainsAll(t, "sync list", html, "Sincronizzazione catalogo completata", "nuovi")
 
 	resp, html = env.doUI(http.MethodPost, "/ui/lists/2/epg", nil, true)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /ui/lists/2/epg = %d: %s", resp.StatusCode, html)
 	}
-	assertContainsAll(t, "epg list", html, "Aggiornamento EPG completato", "Canali:")
+	assertContainsAll(t, "epg list", html, "Aggiornamento EPG completato", "programmi su")
 
 	// Create a profile via UI form.
 	profSecret := "camera-secret-ui-99"
@@ -562,4 +562,68 @@ func TestUIDashboardTakeover(t *testing.T) {
 		t.Fatalf("POST /ui/live/takeover = %d: %s", resp.StatusCode, html)
 	}
 	assertContainsAll(t, "takeover flash", html, "takeover eseguito")
+}
+
+func TestProfileLinksOnDemand(t *testing.T) {
+	env := newTestEnv(t)
+	resp, page := env.doUI(http.MethodGet, "/profiles", nil, false)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /profiles = %d", resp.StatusCode)
+	}
+	assertContainsAll(t, "profiles", page, "Copia M3U canali", `data-copy-link="/ui/profiles/1/link?what=m3u_live"`)
+	assertNoSecret(t, "GET /profiles", []byte(page), "salotto-secret")
+
+	for what, want := range map[string]string{
+		"m3u_live": "/playlist/salotto/salotto-secret.m3u?kinds=live",
+		"m3u_all":  "/playlist/salotto/salotto-secret.m3u",
+		"epg":      "/xmltv.php?username=salotto&password=salotto-secret",
+	} {
+		resp, body := env.doUI(http.MethodGet, "/ui/profiles/1/link?what="+what, nil, false)
+		if resp.StatusCode != http.StatusOK || !strings.HasSuffix(body, want) {
+			t.Fatalf("link %s: %d %q, want suffix %q", what, resp.StatusCode, body, want)
+		}
+	}
+	if resp, _ := env.doUI(http.MethodGet, "/ui/profiles/999/link?what=epg", nil, false); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown profile: %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestUICreateM3UListWithoutLeakingTheURL(t *testing.T) {
+	env := newTestEnv(t)
+	form := url.Values{
+		"kind":         {"m3u"},
+		"name":         {"Playlist"},
+		"playlist_url": {"http://playlist.invalid/u/topsecret-token/list.m3u8"},
+		"epg_url":      {"http://playlist.invalid/guide.xml?password=epgsecret"},
+		"max_conns":    {"1"},
+		"enabled":      {"1"},
+	}
+	resp, html := env.doUI(http.MethodPost, "/ui/lists", form, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/lists (m3u) = %d: %s", resp.StatusCode, html)
+	}
+	assertContainsAll(t, "m3u list card", html, "Playlist M3U", "Playlist")
+	assertNoSecret(t, "POST /ui/lists", []byte(html), "topsecret-token", "epgsecret")
+	_, page := env.doUI(http.MethodGet, "/lists", nil, false)
+	assertNoSecret(t, "GET /lists", []byte(page), "topsecret-token", "epgsecret")
+
+	// Editing without touching the guide keeps it.
+	lists, err := env.c.Store.Lists(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id catalog.ListID
+	for _, l := range lists {
+		if l.Name == "Playlist" {
+			id = l.ID
+		}
+	}
+	resp, _ = env.doUI(http.MethodPost, fmt.Sprintf("/ui/lists/%d", id), url.Values{"kind": {"m3u"}, "name": {"Playlist 2"}, "max_conns": {"1"}, "enabled": {"1"}}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update m3u list = %d", resp.StatusCode)
+	}
+	l, err := env.c.Store.GetList(context.Background(), id)
+	if err != nil || l.Name != "Playlist 2" || l.EPGURL == "" || l.PlaylistURL == "" {
+		t.Fatalf("after edit: %+v %v", l, err)
+	}
 }

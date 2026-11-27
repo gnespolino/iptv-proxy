@@ -277,14 +277,14 @@ func (a *applier) categories(ctx context.Context, cats []catalog.SnapCategory) (
 
 func (a *applier) streams(ctx context.Context, streams []catalog.SnapStream, catIDs map[identKey]int64) error {
 	ins, err := a.tx.PrepareContext(ctx, `INSERT INTO streams
-		(id, list_id, kind, upstream_id, category_id, name, logo, epg_channel_id, container_ext, added_at, extra, content_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(id, list_id, kind, upstream_id, category_id, name, logo, epg_channel_id, container_ext, source_url, added_at, extra, content_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = ins.Close() }()
 	upd, err := a.tx.PrepareContext(ctx, `UPDATE streams SET
-		category_id = ?, name = ?, logo = ?, epg_channel_id = ?, container_ext = ?, added_at = ?, extra = ?, content_hash = ?, removed_at = NULL
+		category_id = ?, name = ?, logo = ?, epg_channel_id = ?, container_ext = ?, source_url = ?, added_at = ?, extra = ?, content_hash = ?, removed_at = NULL
 		WHERE id = ?`)
 	if err != nil {
 		return err
@@ -307,6 +307,7 @@ func (a *applier) streams(ctx context.Context, streams []catalog.SnapStream, cat
 			h.str(st.Logo)
 			h.str(st.EPGChannelID)
 			h.str(st.ContainerExt)
+			h.str(st.SourceURL)
 			h.time(st.AddedAt)
 			h.bytes(st.Extra)
 			return h.sum()
@@ -317,9 +318,9 @@ func (a *applier) streams(ctx context.Context, streams []catalog.SnapStream, cat
 			var err error
 			if mode == modeInsert {
 				_, err = ins.ExecContext(ctx, id, a.list, string(st.Kind), st.UpstreamID, cat, st.Name, st.Logo,
-					st.EPGChannelID, st.ContainerExt, nanos(st.AddedAt), extraText(st.Extra), hash)
+					st.EPGChannelID, st.ContainerExt, st.SourceURL, nanos(st.AddedAt), extraText(st.Extra), hash)
 			} else {
-				_, err = upd.ExecContext(ctx, cat, st.Name, st.Logo, st.EPGChannelID, st.ContainerExt,
+				_, err = upd.ExecContext(ctx, cat, st.Name, st.Logo, st.EPGChannelID, st.ContainerExt, st.SourceURL,
 					nanos(st.AddedAt), extraText(st.Extra), hash, id)
 			}
 			return err

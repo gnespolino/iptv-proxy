@@ -39,6 +39,12 @@
         {{else}}tutte{{end}}
         <span class="muted">· quelle nascoste nel catalogo non si vedono mai</span>
       </dd>
+      <dt>Altri player</dt>
+      <dd class="actions" style="gap: 6px;">
+        <button type="button" class="btn btn-sm" data-copy-link="/ui/profiles/{{.Profile.ID}}/link?what=m3u_live" title="Playlist M3U con i soli canali, per VLC, Kodi e simili">Copia M3U canali</button>
+        <button type="button" class="btn btn-sm" data-copy-link="/ui/profiles/{{.Profile.ID}}/link?what=m3u_all" title="Playlist M3U con canali, film ed episodi già aperti">Copia M3U completa</button>
+        <button type="button" class="btn btn-sm" data-copy-link="/ui/profiles/{{.Profile.ID}}/link?what=epg" title="Guida TV in formato XMLTV">Copia guida TV</button>
+      </dd>
     </dl>
     <div class="actions">
       <a class="btn btn-primary btn-sm" href="/profiles/{{.Profile.ID}}/categories">Scegli le categorie</a>

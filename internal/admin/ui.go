@@ -138,6 +138,7 @@ func newUI(opt Options) *uiHandler {
 		"fmtExpiry":   u.fmtExpiry,
 		"fmtFloat1":   func(v float64) string { return fmt.Sprintf("%.1f", v) },
 		"pct":         calcPct,
+		"redactURL":   redact.URL,
 		"bufferPct": func(sec float64) int { // a full bar is 30 s of buffer
 			if sec <= 0 {
 				return 0
