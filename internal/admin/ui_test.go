@@ -1,0 +1,565 @@
+package admin_test
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gnespolino/iptv-proxy/internal/admin"
+	"github.com/gnespolino/iptv-proxy/internal/catalog"
+	"github.com/gnespolino/iptv-proxy/internal/live"
+	"github.com/gnespolino/iptv-proxy/internal/store"
+	"github.com/gnespolino/iptv-proxy/internal/upstream/fake"
+)
+
+func (e *testEnv) doUI(method, path string, form url.Values, hx bool) (*http.Response, string) {
+	e.t.Helper()
+	var bodyReader io.Reader
+	if form != nil {
+		bodyReader = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequest(method, e.adminSrv.URL+path, bodyReader)
+	if err != nil {
+		e.t.Fatalf("new UI request %s %s: %v", method, path, err)
+	}
+	req.SetBasicAuth(adminUser, adminPass)
+	if hx {
+		req.Header.Set("HX-Request", "true")
+	}
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	resp, err := e.cl.Do(req)
+	if err != nil {
+		e.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		e.t.Fatalf("read UI response %s %s: %v", method, path, err)
+	}
+	return resp, string(data)
+}
+
+func assertContainsAll(t *testing.T, ctx string, html string, needles ...string) {
+	t.Helper()
+	for _, n := range needles {
+		if !strings.Contains(html, n) {
+			t.Errorf("%s: expected HTML to contain %q", ctx, n)
+		}
+	}
+}
+
+func TestUIAuthStaticAndNoExternalHTTP(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Unauthenticated UI & static routes must return 401.
+	for _, path := range []string{"/", "/lists", "/profiles", "/catalog", "/vod", "/static/style.css", "/static/htmx.min.js"} {
+		resp, err := env.cl.Get(env.adminSrv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s without auth: %v", path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("GET %s without auth = %d, want 401", path, resp.StatusCode)
+		}
+	}
+
+	// Embedded static assets load cleanly with auth.
+	resp, js := env.doUI(http.MethodGet, "/static/htmx.min.js", nil, false)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(js, "htmx") {
+		t.Fatalf("GET /static/htmx.min.js failed: status=%d len=%d", resp.StatusCode, len(js))
+	}
+	resp, css := env.doUI(http.MethodGet, "/static/style.css", nil, false)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(css, "prefers-color-scheme") {
+		t.Fatalf("GET /static/style.css failed: status=%d", resp.StatusCode)
+	}
+
+	// Templates and CSS must not reference external http/https resources.
+	err := fs.WalkDir(os.DirFS("ui"), ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || strings.HasSuffix(p, ".min.js") || strings.HasSuffix(p, ".txt") { // vendored code and licenses
+			return nil
+		}
+		b, err := os.ReadFile(filepath.Join("ui", p))
+		if err != nil {
+			return err
+		}
+		lower := strings.ToLower(string(b))
+		if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") || strings.Contains(lower, "http") {
+			t.Errorf("ui/%s contains forbidden external http reference", p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk ui dir: %v", err)
+	}
+}
+
+func TestUIRegisterUIContract(t *testing.T) {
+	env := newTestEnv(t)
+	opt := admin.Options{
+		C:        env.c,
+		User:     adminUser,
+		Password: adminPass,
+		Version:  "contract-1.0",
+	}
+	mux := admin.NewAPI(opt)
+	admin.RegisterUI(mux, opt)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp, err := env.cl.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatalf("GET / on RegisterUI mux: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestUIPages200KeyElementsAndNoSecrets(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Start an active live session so dashboard shows subscribers & buffer ahead.
+	streams, err := env.c.Store.Streams(context.Background(), store.StreamFilter{Kind: catalog.KindLive, Limit: 1})
+	if err != nil || len(streams) == 0 {
+		t.Fatalf("load live stream: %v", err)
+	}
+	sub, err := env.c.Live.Subscribe(context.Background(), streams[0], live.ClientInfo{
+		ProfileID: 1,
+		Name:      "Salotto",
+		Addr:      "192.168.1.50",
+	})
+	if err != nil {
+		t.Fatalf("live subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	// Prefetch a movie so VOD page is populated too.
+	movies, err := env.c.Store.Streams(context.Background(), store.StreamFilter{Kind: catalog.KindMovie, Limit: 1})
+	if err != nil || len(movies) == 0 {
+		t.Fatalf("load movie: %v", err)
+	}
+	resp, prefetchBody := env.doUI(http.MethodPost, "/ui/catalog/vod/prefetch", url.Values{
+		"kind":      {"movie"},
+		"id":        {fmt.Sprintf("%d", movies[0].ID)},
+		"ttl_hours": {"72"},
+	}, true)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /ui/catalog/vod/prefetch = %d: %s", resp.StatusCode, prefetchBody)
+	}
+
+	// Check every full page returns 200, contains key elements, and leaks NO password.
+	pages := []struct {
+		path     string
+		elements []string
+	}{
+		{
+			path: "/",
+			elements: []string{
+				`hx-trigger="every 5s"`,
+				"Connessioni verso il provider",
+				"Libera la connessione",
+				"hx-confirm=",
+				"Canali in diretta",
+				"Salotto",
+				"192.168.1.50",
+				"Buffer davanti",
+				"Catalogo e guida TV",
+				"Film in cache",
+			},
+		},
+		{
+			path: "/lists",
+			elements: []string{
+				"Liste configurate",
+				upUser,
+				"Sync ora",
+				"Aggiorna EPG",
+				"Aggiungi nuova lista",
+				"Modifica lista",
+			},
+		},
+		{
+			path: "/profiles",
+			elements: []string{
+				"Scegli le categorie",
+				"Salotto",
+				"salotto",
+				"Xtream Codes",
+				":8095",
+				"8095",
+			},
+		},
+		{
+			path: "/catalog",
+			elements: []string{
+				`hx-get="/ui/catalog/search"`,
+				`delay:300ms`,
+				"Intrattenimento",
+				"Rai 1 HD",
+				"Preferito",
+				"Nascondi",
+				"Salva nome",
+				"Buffer di partenza (s)",
+			},
+		},
+		{
+			path: "/catalog?kind=movie",
+			elements: []string{
+				"La Vita è Bella",
+				"Scarica",
+				"24 ore",
+				"3 giorni",
+				"1 settimana",
+				"nessuna scadenza",
+				`<option value="72" selected>3 giorni</option>`,
+			},
+		},
+		{
+			path: "/vod",
+			elements: []string{
+				"Uso quota cache",
+				"Elementi in cache",
+				movies[0].Name,
+				"Scade il",
+				"Proroga",
+				"+24 h",
+				"+3 giorni",
+				"nessuna scadenza",
+				"Elimina",
+			},
+		},
+	}
+
+	for _, tc := range pages {
+		resp, html := env.doUI(http.MethodGet, tc.path, nil, false)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", tc.path, resp.StatusCode)
+		}
+		assertContainsAll(t, tc.path, html, tc.elements...)
+		assertNoSecret(t, "GET "+tc.path, []byte(html), upPass, adminPass, "salotto-secret")
+	}
+
+	// Verify dashboard external-use warning when upstream active_cons > our proxy slots.
+	sub.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(env.c.Arbiter.Snapshot()[1]) == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	extResp, err := env.cl.Get(env.base + "/live/" + upUser + "/" + upPass + "/102.ts")
+	if err != nil {
+		t.Fatalf("open external stream on fake: %v", err)
+	}
+	defer func() { _ = extResp.Body.Close() }()
+	buf := make([]byte, 188)
+	if _, err := io.ReadFull(extResp.Body, buf); err != nil {
+		t.Fatalf("read external stream packet: %v", err)
+	}
+	resp, dashHTML := env.doUI(http.MethodGet, "/ui/dashboard?refresh_account=1", nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /ui/dashboard = %d", resp.StatusCode)
+	}
+	assertContainsAll(t, "external-warning", dashHTML, "da fuori casa", "connessioni attive")
+}
+
+func TestUIListsAndProfilesCRUDAndActions(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Start a second fake upstream with its own secret password so Sync/EPG succeed on list 2 too.
+	listSecret := "ui-list-secret-xyz"
+	fake2 := fake.New(fake.DefaultCatalog(), fake.Options{
+		Username: upUser,
+		Password: listSecret,
+		MaxConns: 2,
+	})
+	base2 := fake2.Start()
+	t.Cleanup(fake2.Close)
+
+	// Create a second list via UI form.
+	resp, html := env.doUI(http.MethodPost, "/ui/lists", url.Values{
+		"name":      {"Seconda"},
+		"base_url":  {base2},
+		"username":  {upUser},
+		"password":  {listSecret},
+		"max_conns": {"2"},
+		"enabled":   {"1"},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/lists = %d: %s", resp.StatusCode, html)
+	}
+	assertContainsAll(t, "create list", html, "Seconda", "aggiunta")
+	assertNoSecret(t, "POST /ui/lists", []byte(html), listSecret, upPass, adminPass)
+
+	// Update list 2 with empty password -> must preserve existing password.
+	resp, html = env.doUI(http.MethodPost, "/ui/lists/2", url.Values{
+		"name":      {"Seconda Mod"},
+		"base_url":  {base2},
+		"username":  {upUser},
+		"password":  {""},
+		"max_conns": {"2"},
+		"enabled":   {"1"},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/lists/2 = %d: %s", resp.StatusCode, html)
+	}
+	assertContainsAll(t, "update list", html, "Seconda Mod")
+	assertNoSecret(t, "POST /ui/lists/2", []byte(html), listSecret)
+
+	gotList, err := env.c.Store.GetList(context.Background(), 2)
+	if err != nil || gotList.Password != listSecret {
+		t.Fatalf("list password not preserved: got=%q err=%v", gotList.Password, err)
+	}
+
+	// Trigger Sync and EPG refresh from UI.
+	resp, html = env.doUI(http.MethodPost, "/ui/lists/2/sync", nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/lists/2/sync = %d: %s", resp.StatusCode, html)
+	}
+	assertContainsAll(t, "sync list", html, "Sincronizzazione catalogo completata", "Aggiunti:")
+
+	resp, html = env.doUI(http.MethodPost, "/ui/lists/2/epg", nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/lists/2/epg = %d: %s", resp.StatusCode, html)
+	}
+	assertContainsAll(t, "epg list", html, "Aggiornamento EPG completato", "Canali:")
+
+	// Create a profile via UI form.
+	profSecret := "camera-secret-ui-99"
+	resp, html = env.doUI(http.MethodPost, "/ui/profiles", url.Values{
+		"name":     {"Camera"},
+		"username": {"camera"},
+		"password": {profSecret},
+		"list_ids": {"1", "2"},
+		"enabled":  {"1"},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/profiles = %d: %s", resp.StatusCode, html)
+	}
+	assertContainsAll(t, "create profile", html, "Camera", "camera", "Seconda Mod")
+	assertNoSecret(t, "POST /ui/profiles", []byte(html), profSecret, "salotto-secret")
+
+	// Update profile 2 keeping password empty, keeping only list 1.
+	resp, html = env.doUI(http.MethodPost, "/ui/profiles/2", url.Values{
+		"name":     {"Camera Letto"},
+		"username": {"camera"},
+		"password": {""},
+		"list_ids": {"1"},
+		"enabled":  {"1"},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/profiles/2 = %d: %s", resp.StatusCode, html)
+	}
+	assertContainsAll(t, "update profile", html, "Camera Letto")
+	assertNoSecret(t, "POST /ui/profiles/2", []byte(html), profSecret)
+
+	// Delete profile 2 & list 2.
+	resp, html = env.doUI(http.MethodDelete, "/ui/profiles/2", nil, true)
+	if resp.StatusCode != http.StatusOK || strings.Contains(html, "Camera Letto") {
+		t.Fatalf("DELETE /ui/profiles/2 failed: status=%d", resp.StatusCode)
+	}
+	resp, html = env.doUI(http.MethodDelete, "/ui/lists/2", nil, true)
+	if resp.StatusCode != http.StatusOK || strings.Contains(html, "Seconda Mod") {
+		t.Fatalf("DELETE /ui/lists/2 failed: status=%d", resp.StatusCode)
+	}
+}
+
+func TestUICatalogInteractionsPaginationAndVODActions(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	// Seed 150 live channels in a new category to verify 100-per-page pagination.
+	snap := catalog.Snapshot{
+		Categories: []catalog.SnapCategory{
+			{Kind: catalog.KindLive, UpstreamID: "900", Name: "Categoria Grande"},
+		},
+	}
+	for i := 1; i <= 150; i++ {
+		snap.Streams = append(snap.Streams, catalog.SnapStream{
+			Kind:               catalog.KindLive,
+			UpstreamID:         fmt.Sprintf("9%03d", i),
+			CategoryUpstreamID: "900",
+			Name:               fmt.Sprintf("Canale Test %03d", i),
+			ContainerExt:       "ts",
+		})
+	}
+	if _, err := env.c.Store.ApplySnapshot(ctx, 1, snap); err != nil {
+		t.Fatalf("apply large snapshot: %v", err)
+	}
+
+	cats, err := env.c.Store.Categories(ctx, store.CategoryFilter{Kind: catalog.KindLive})
+	if err != nil || len(cats) == 0 {
+		t.Fatalf("load categories: %v", err)
+	}
+	var bigCatID int64
+	for _, c := range cats {
+		if c.Name == "Categoria Grande" {
+			bigCatID = c.ID
+			break
+		}
+	}
+	if bigCatID == 0 {
+		t.Fatal("Categoria Grande not found")
+	}
+
+	// First page of 100 items must contain "Carica altri" with offset=100.
+	resp, page1 := env.doUI(http.MethodGet, fmt.Sprintf("/ui/catalog/items?list_id=1&kind=live&category_id=%d", bigCatID), nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog items page 1 = %d", resp.StatusCode)
+	}
+	assertContainsAll(t, "catalog page 1", page1, "Canale Test 001", "Canale Test 100", "Mostra altri", "offset=100")
+	if strings.Contains(page1, "Canale Test 101") {
+		t.Fatal("page 1 must not contain item 101")
+	}
+
+	// Second page (append=1, offset=100) must contain items 101..150 and no "Carica altri".
+	resp, page2 := env.doUI(http.MethodGet, fmt.Sprintf("/ui/catalog/items?list_id=1&kind=live&category_id=%d&offset=100&append=1", bigCatID), nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog items page 2 = %d", resp.StatusCode)
+	}
+	assertContainsAll(t, "catalog page 2", page2, "Canale Test 101", "Canale Test 150")
+	if strings.Contains(page2, "Carica altri") {
+		t.Fatal("page 2 must not contain Carica altri when all items fit")
+	}
+
+	// Patch stream: favorite, hidden, rename, and set delay.
+	streams, err := env.c.Store.Streams(ctx, store.StreamFilter{CategoryID: bigCatID, Limit: 1})
+	if err != nil || len(streams) == 0 {
+		t.Fatalf("load stream: %v", err)
+	}
+	sid := streams[0].ID
+
+	resp, rowHTML := env.doUI(http.MethodPatch, fmt.Sprintf("/ui/catalog/streams/%d", sid), url.Values{
+		"custom_name": {"Canale Custom"},
+		"favorite":    {"1"},
+		"hidden":      {"1"},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH stream = %d: %s", resp.StatusCode, rowHTML)
+	}
+	assertContainsAll(t, "patched stream row", rowHTML, "Canale Custom", "Togli dai preferiti", "nascosto alle TV")
+
+	resp, rowHTML = env.doUI(http.MethodPut, fmt.Sprintf("/ui/catalog/streams/%d/settings", sid), url.Values{
+		"delay_seconds": {"18.5"},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT stream settings = %d: %s", resp.StatusCode, rowHTML)
+	}
+	assertContainsAll(t, "stream delay row", rowHTML, `value="18.5"`)
+
+	// Search across lists via /ui/catalog/search.
+	resp, searchHTML := env.doUI(http.MethodGet, "/ui/catalog/search?q=Canale%20Custom", nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /ui/catalog/search = %d", resp.StatusCode)
+	}
+	assertContainsAll(t, "catalog search", searchHTML, "Risultati per")
+
+	// Series detail & season prefetch.
+	// First sync again so default catalog series (present in fake) are in DB.
+	if err := env.c.Sync.SyncNow(ctx, 1); err != nil {
+		t.Fatalf("re-sync: %v", err)
+	}
+	series, err := env.c.Store.SeriesList(ctx, store.SeriesFilter{Limit: 1})
+	if err != nil || len(series) == 0 {
+		t.Fatalf("load series: %v", err)
+	}
+	resp, detailHTML := env.doUI(http.MethodGet, fmt.Sprintf("/ui/catalog/series/%d", series[0].ID), nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /ui/catalog/series/%d = %d: %s", series[0].ID, resp.StatusCode, detailHTML)
+	}
+	assertContainsAll(t, "series detail", detailHTML, "Stagione 1", "Scarica la stagione", "S01E01")
+
+	resp, prefHTML := env.doUI(http.MethodPost, "/ui/catalog/vod/prefetch", url.Values{
+		"kind":      {"season"},
+		"series_id": {fmt.Sprintf("%d", series[0].ID)},
+		"season":    {"1"},
+		"ttl_hours": {"24"},
+	}, true)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST season prefetch = %d: %s", resp.StatusCode, prefHTML)
+	}
+	assertContainsAll(t, "season prefetch", prefHTML, "In coda (2)")
+
+	// Wait briefly until episode downloads finish so delete succeeds cleanly.
+	entries := env.c.VODCache.Entries()
+	if len(entries) == 0 {
+		t.Fatal("expected VOD entries after prefetch")
+	}
+	key := entries[0].Item.Key
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		idle := false
+		for _, e := range env.c.VODCache.Entries() {
+			if e.Item.Key == key && e.State == "idle" {
+				idle = true
+				break
+			}
+		}
+		if idle {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// VOD extend (+24h), set never ("mai"), pin, delete.
+	resp, vodHTML := env.doUI(http.MethodPut, "/ui/vod/"+key+"/expiry", url.Values{"extend": {"24"}}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT expiry +24h = %d: %s", resp.StatusCode, vodHTML)
+	}
+	resp, vodHTML = env.doUI(http.MethodPut, "/ui/vod/"+key+"/expiry", url.Values{"extend": {"never"}}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT expiry never = %d: %s", resp.StatusCode, vodHTML)
+	}
+	assertContainsAll(t, "vod never expiry", vodHTML, "<td>mai</td>")
+
+	resp, vodHTML = env.doUI(http.MethodPut, "/ui/vod/"+key+"/pin", url.Values{"pinned": {"1"}}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT pin = %d: %s", resp.StatusCode, vodHTML)
+	}
+	assertContainsAll(t, "vod pinned", vodHTML, "Fissato", "Sblocca")
+
+	resp, vodHTML = env.doUI(http.MethodDelete, "/ui/vod/"+key, nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /ui/vod/%s = %d: %s", key, resp.StatusCode, vodHTML)
+	}
+	assertContainsAll(t, "vod deleted", vodHTML, "Elemento eliminato dalla cache")
+}
+
+func TestUIDashboardTakeover(t *testing.T) {
+	env := newTestEnv(t)
+	streams, err := env.c.Store.Streams(context.Background(), store.StreamFilter{Kind: catalog.KindLive, Limit: 1})
+	if err != nil || len(streams) == 0 {
+		t.Fatalf("load live stream: %v", err)
+	}
+	sub, err := env.c.Live.Subscribe(context.Background(), streams[0], live.ClientInfo{
+		ProfileID: 1,
+		Name:      "Salotto",
+		Addr:      "192.168.1.50",
+	})
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	resp, html := env.doUI(http.MethodPost, "/ui/live/takeover", url.Values{"list_id": {"1"}}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/live/takeover = %d: %s", resp.StatusCode, html)
+	}
+	assertContainsAll(t, "takeover flash", html, "takeover eseguito")
+}

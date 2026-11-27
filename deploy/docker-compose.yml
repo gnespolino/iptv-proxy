@@ -1,0 +1,34 @@
+# iptv-proxy on the home server (~/iptv-proxy/docker-compose.yml, copied by `just deploy`).
+# - 8095: Xtream API and streams for the TVs, on the LAN (and VPN if any). Plain HTTP:
+#   the TVs are not on the tailnet; access needs a profile username/password.
+# - 8096: admin, loopback only, exposed on the tailnet with:
+#     tailscale serve --bg --https=9446 http://127.0.0.1:8096
+# - 9095: Prometheus /metrics, never published on the host; scraped over `monitoring_monitoring`.
+# Secrets (IPTVP_ADMIN_PASSWORD, IPTVP_BOOTSTRAP_LIST_URL, IPTVP_BOOTSTRAP_PROFILES) live in ./.env, never in git.
+services:
+  iptv-proxy:
+    image: iptv-proxy:latest
+    container_name: iptv-proxy
+    restart: unless-stopped
+    user: "1000:1001"
+    env_file: .env
+    environment:
+      TZ: ${TZ:-Europe/Rome}
+      IPTVP_DATA_DIR: /data
+      IPTVP_STREAM_ADDR: ":8095"
+      IPTVP_ADMIN_ADDR: ":8096"
+      IPTVP_METRICS_ADDR: ":9095"
+    ports:
+      - "0.0.0.0:8095:8095"
+      - "127.0.0.1:8096:8096"
+    volumes:
+      # iptv.db (SQLite), epg-cache/, vod/ (VOD cache)
+      - ./data:/data
+    # Prometheus scrapes iptv-proxy:9095 over the monitoring network (9095 is never published on the host)
+    networks:
+      - default
+      - monitoring_monitoring
+
+networks:
+  monitoring_monitoring:
+    external: true

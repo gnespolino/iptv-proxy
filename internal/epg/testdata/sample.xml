@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tv generator-info-name="test-fixture">
+  <channel id="Rai1.it">
+    <display-name lang="it">Rai 1</display-name>
+    <icon src="http://logos.example/rai1.png"/>
+  </channel>
+  <channel id="Canale5.it">
+    <display-name lang="it">Canale 5</display-name>
+    <icon src="http://logos.example/canale5.png"/>
+  </channel>
+  <programme start="20261126200000 +0100" stop="20261126203000 +0100" channel="Rai1.it">
+    <title lang="it">Tg1 Notizie</title>
+    <sub-title lang="it">Edizione della sera</sub-title>
+    <desc lang="it">Le notizie del giorno: economia, società e città.</desc>
+  </programme>
+  <programme start="20261126203000 +0100" stop="20261126213000 +0100" channel="Rai1.it">
+    <title lang="it">L'eredità</title>
+    <desc lang="it">Gioco a premi con domande di cultura generale.</desc>
+  </programme>
+  <programme start="20261126213000 +0100" stop="20261126230000 +0100" channel="Rai1.it">
+    <title lang="it">È sempre mezzogiorno speciale</title>
+    <desc lang="it">Ricette e caffè in diretta.</desc>
+  </programme>
+  <programme start="20261126190000 +0100" stop="20261126200000 +0100" channel="Canale5.it">
+    <title lang="it">Striscia la notizia</title>
+    <desc lang="it">Tg satirico.</desc>
+  </programme>
+  <programme start="20261124100000 +0100" stop="20261124110000 +0100" channel="Rai1.it">
+    <title lang="it">Programma troppo vecchio</title>
+    <desc lang="it">Fuori finestra passata.</desc>
+  </programme>
+  <programme start="20261205100000 +0100" stop="20261205110000 +0100" channel="Rai1.it">
+    <title lang="it">Programma troppo futuro</title>
+    <desc lang="it">Fuori finestra futura.</desc>
+  </programme>
+</tv>

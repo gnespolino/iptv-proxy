@@ -1,0 +1,180 @@
+{{define "profiles_page"}}
+{{template "header" .}}
+<div class="page-head">
+  <div>
+    <h1>Profili</h1>
+    <p class="muted">Un profilo per TV: in IPTV Extreme scegli "Xtream Codes" e usa questi dati.</p>
+  </div>
+</div>
+
+<div id="profiles-panel">
+  {{template "profiles_panel" .Panel}}
+</div>
+{{template "footer" .}}
+{{end}}
+
+{{define "profiles_panel"}}
+{{if .Flash}}
+  <div id="flash" hx-swap-oob="innerHTML"><div class="alert alert-{{.FlashKind}}">{{.Flash}}</div></div>
+{{end}}
+
+{{if .Profiles}}
+<div class="profile-cards">
+  {{range .Profiles}}
+  <article class="card" id="profile-card-{{.Profile.ID}}">
+    <div class="card-header">
+      <h2>{{.Profile.Name}}</h2>
+      {{if .Profile.Enabled}}<span class="badge badge-ok">attivo</span>{{else}}<span class="badge badge-warn">disattivato</span>{{end}}
+    </div>
+    <dl class="kv">
+      <dt>Server</dt><dd class="mono">{{if $.LANServerURL}}{{$.LANServerURL}}{{else}}{{$.ServerURL}}{{end}}</dd>
+      {{if $.LANServerURL}}<dt>Da fuori casa</dt><dd class="mono">{{$.ServerURL}}</dd>{{end}}
+      <dt>Utente</dt><dd class="mono">{{.Profile.Username}}</dd>
+      <dt>Password</dt><dd>{{if .HasPassword}}impostata (la trovi nel file .env del server){{else}}non impostata{{end}}</dd>
+      <dt>Liste</dt><dd>{{range $i, $n := .ListNames}}{{if $i}}, {{end}}{{$n}}{{else}}<span class="badge badge-warn">nessuna</span>{{end}}</dd>
+      <dt>Categorie</dt>
+      <dd>
+        {{if eq .CatMode "selected"}}solo {{.CatListed}} scelte
+        {{else if .CatListed}}tutte tranne {{.CatListed}}
+        {{else}}tutte{{end}}
+        <span class="muted">· quelle nascoste nel catalogo non si vedono mai</span>
+      </dd>
+    </dl>
+    <div class="actions">
+      <a class="btn btn-primary btn-sm" href="/profiles/{{.Profile.ID}}/categories">Scegli le categorie</a>
+      <button type="button" class="btn btn-sm" onclick="var d=document.getElementById('pedit-{{.Profile.ID}}'); d.hidden=!d.hidden">Modifica</button>
+      <button type="button" class="btn btn-danger btn-sm" style="margin-left: auto;"
+        hx-delete="/ui/profiles/{{.Profile.ID}}" hx-target="#profiles-panel" hx-swap="innerHTML"
+        hx-confirm="Eliminare il profilo {{.Profile.Name}}? La TV che lo usa non potrà più collegarsi.">
+        Elimina
+      </button>
+    </div>
+
+    <form id="pedit-{{.Profile.ID}}" hidden hx-post="/ui/profiles/{{.Profile.ID}}" hx-target="#profiles-panel" hx-swap="innerHTML" style="margin-top: 14px;">
+      <div class="form-grid">
+        <div class="field">
+          <label for="prof-name-{{.Profile.ID}}">Nome</label>
+          <input id="prof-name-{{.Profile.ID}}" type="text" name="name" value="{{.Profile.Name}}" required>
+        </div>
+        <div class="field">
+          <label for="prof-user-{{.Profile.ID}}">Utente</label>
+          <input id="prof-user-{{.Profile.ID}}" type="text" name="username" value="{{.Profile.Username}}" required autocapitalize="none">
+        </div>
+        <div class="field">
+          <label for="prof-pass-{{.Profile.ID}}">Nuova password</label>
+          <input id="prof-pass-{{.Profile.ID}}" type="password" name="password" autocomplete="new-password" placeholder="Vuoto = invariata">
+        </div>
+      </div>
+      <div class="actions" style="margin-top: 10px;">
+        {{$p := .Profile}}
+        {{range $.AllLists}}
+        <label class="field-check"><input type="checkbox" name="list_ids" value="{{.ID}}" {{if hasList $p.ListIDs .ID}}checked{{end}}> {{.Name}}</label>
+        {{end}}
+        <label class="field-check"><input type="checkbox" name="enabled" value="1" {{if .Profile.Enabled}}checked{{end}}> Attivo</label>
+        <button type="submit" class="btn btn-primary btn-sm" style="margin-left: auto;">Salva</button>
+      </div>
+    </form>
+  </article>
+  {{end}}
+</div>
+{{else}}
+<p class="empty">Nessun profilo: creane uno per ogni TV qui sotto.</p>
+{{end}}
+
+<section class="card" style="margin-top: 16px;">
+  <div class="card-header"><h2>Nuovo profilo</h2></div>
+  <form hx-post="/ui/profiles" hx-target="#profiles-panel" hx-swap="innerHTML">
+    <div class="form-grid">
+      <div class="field">
+        <label for="new-prof-name">Nome</label>
+        <input id="new-prof-name" type="text" name="name" placeholder="Cucina" required>
+      </div>
+      <div class="field">
+        <label for="new-prof-user">Utente</label>
+        <input id="new-prof-user" type="text" name="username" placeholder="cucina" required autocapitalize="none">
+      </div>
+      <div class="field">
+        <label for="new-prof-pass">Password</label>
+        <input id="new-prof-pass" type="password" name="password" autocomplete="new-password" required>
+      </div>
+    </div>
+    <div class="actions" style="margin-top: 10px;">
+      {{range .AllLists}}
+      <label class="field-check"><input type="checkbox" name="list_ids" value="{{.ID}}" checked> {{.Name}}</label>
+      {{end}}
+      <label class="field-check"><input type="checkbox" name="enabled" value="1" checked> Attivo</label>
+      <button type="submit" class="btn btn-primary" style="margin-left: auto;">Crea profilo</button>
+    </div>
+  </form>
+</section>
+{{end}}
+
+{{define "profile_categories_page"}}
+{{template "header" .}}
+<div class="page-head">
+  <div>
+    <p class="muted" style="margin: 0 0 2px;"><a href="/profiles">Profili</a></p>
+    <h1>Cosa vede {{.Profile.Name}}</h1>
+    <p class="muted">Le spunte sono le categorie che compaiono su questa TV. Ogni clic si salva da solo.</p>
+  </div>
+</div>
+<div id="pcat-panel">
+  {{template "profile_categories_panel" .}}
+</div>
+{{template "footer" .}}
+{{end}}
+
+{{define "profile_categories_panel"}}
+<form class="mode-choice" hx-post="/ui/profiles/{{.Profile.ID}}/categories/mode" hx-target="#pcat-panel" hx-swap="innerHTML" hx-trigger="change">
+  <label>
+    <input type="radio" name="mode" value="all" {{if ne .Mode "selected"}}checked{{end}}>
+    <div><strong>Le categorie nuove compaiono da sole</strong><span>Quando il provider aggiunge una categoria, questa TV la vede subito.</span></div>
+  </label>
+  <label>
+    <input type="radio" name="mode" value="selected" {{if eq .Mode "selected"}}checked{{end}}>
+    <div><strong>Le categorie nuove restano fuori</strong><span>Questa TV vede solo quelle spuntate qui, anche quando il provider ne aggiunge.</span></div>
+  </label>
+</form>
+
+<div class="pick-groups">
+  {{range .Groups}}
+  <section class="card pick-group" id="group-{{.Kind}}">
+    <div class="card-header">
+      <div>
+        <h2>{{.Label}}</h2>
+        <span class="muted" id="count-{{.Kind}}">{{.Visible}} di {{.Total}} visibili</span>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn btn-sm" data-check-all="#list-{{.Kind}}" data-value="1"
+          hx-post="/ui/profiles/{{$.Profile.ID}}/categories" hx-target="#counts" hx-swap="outerHTML">Tutte</button>
+        <button type="button" class="btn btn-sm" data-check-all="#list-{{.Kind}}" data-value="0"
+          hx-post="/ui/profiles/{{$.Profile.ID}}/categories" hx-target="#counts" hx-swap="outerHTML">Nessuna</button>
+      </div>
+    </div>
+    <input type="search" placeholder="Filtra {{.Label}}" data-filter="#list-{{.Kind}}" style="margin-bottom: 8px;" aria-label="Filtra {{.Label}}">
+    <ul class="pick-list" id="list-{{.Kind}}">
+      {{range .Items}}
+      <li data-label="{{.Name}} {{.ListName}}">
+        <label class="pick{{if .Locked}} locked{{end}}" {{if .Locked}}title="Nascosta nel catalogo: non si vede su nessuna TV"{{end}}>
+          <input type="checkbox" value="{{.ID}}" {{if .Visible}}checked{{end}} {{if .Locked}}disabled{{end}}
+            hx-post="/ui/profiles/{{$.Profile.ID}}/categories" hx-target="#counts" hx-swap="outerHTML"
+            hx-vals='js:{category_id: "{{.ID}}", visible: event.target.checked ? "1" : "0"}'>
+          <span>{{if $.ShowListName}}<span class="muted">{{.ListName}}</span> {{end}}{{.Name}}</span>
+          <span class="count">{{.Count}}</span>
+        </label>
+      </li>
+      {{else}}
+      <li class="muted">Nessuna categoria.</li>
+      {{end}}
+    </ul>
+  </section>
+  {{end}}
+</div>
+{{template "profile_categories_counts" .}}
+{{end}}
+
+{{define "profile_categories_counts"}}
+<div id="counts" hidden>
+  {{range .Groups}}<span id="count-{{.Kind}}" hx-swap-oob="true" class="muted">{{.Visible}} di {{.Total}} visibili</span>{{end}}
+</div>
+{{end}}

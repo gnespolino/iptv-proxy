@@ -1,0 +1,380 @@
+{{define "ttl_select"}}
+<select name="ttl_hours" aria-label="Per quanto tenerlo in cache">
+  {{range .TTLOptions}}
+  <option value="{{.Value}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>
+  {{end}}
+</select>
+{{end}}
+
+{{define "catalog_page"}}
+{{template "header" .}}
+<div class="page-head">
+  <div>
+    <h1>Catalogo</h1>
+    <p class="muted">Quello che le TV vedono. Nascondi una categoria con l'occhio: sparisce per tutti i profili.</p>
+  </div>
+</div>
+
+<form id="catalog-filter-form" class="toolbar" method="get" action="/catalog" onsubmit="return false">
+  <input type="hidden" name="kind" id="cat-kind" value="{{.Kind}}">
+  <div class="search">
+    <label for="cat-search" class="sr-only">Cerca</label>
+    <input id="cat-search" type="search" name="q" value="{{.Query}}" autocomplete="off"
+      placeholder="Cerca un canale, un film o una serie in tutte le liste"
+      hx-get="/ui/catalog/search"
+      hx-trigger="input changed delay:300ms, search"
+      hx-target="#catalog-workspace"
+      hx-swap="innerHTML"
+      hx-include="#catalog-filter-form"
+      hx-indicator="#cat-ind">
+  </div>
+  {{if gt (len .Lists) 1}}
+  <label for="cat-list" class="sr-only">Lista</label>
+  <select id="cat-list" name="list_id"
+    hx-get="/ui/catalog/browse" hx-target="#catalog-workspace" hx-swap="innerHTML" hx-include="#catalog-filter-form" hx-indicator="#cat-ind">
+    <option value="0" {{if eq .ListID 0}}selected{{end}}>Tutte le liste</option>
+    {{range .Lists}}<option value="{{.ID}}" {{if eq $.ListID .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+  </select>
+  {{else}}
+  <input type="hidden" name="list_id" value="{{.ListID}}">
+  {{end}}
+  <label class="field-check">
+    <input type="checkbox" name="include_hidden" value="1" {{if .IncludeHidden}}checked{{end}}
+      hx-get="/ui/catalog/browse" hx-target="#catalog-workspace" hx-swap="innerHTML" hx-include="#catalog-filter-form" hx-indicator="#cat-ind">
+    Mostra anche i nascosti
+  </label>
+  <span id="cat-ind" class="htmx-indicator">Carico…</span>
+</form>
+
+<div id="catalog-workspace">
+  {{if .Query}}
+    {{template "catalog_search_panel" .Search}}
+  {{else}}
+    {{template "catalog_workspace" .Workspace}}
+  {{end}}
+</div>
+{{template "footer" .}}
+{{end}}
+
+{{define "kind_switch"}}
+<div class="seg" role="group" aria-label="Tipo">
+  {{range kindOptions}}
+  <button type="button" aria-pressed="{{if eq $.Kind .Kind}}true{{else}}false{{end}}"
+    onclick="document.getElementById('cat-kind').value='{{.Kind}}'; document.getElementById('cat-search').value=''"
+    hx-get="/ui/catalog/browse" hx-target="#catalog-workspace" hx-swap="innerHTML" hx-include="#catalog-filter-form" hx-indicator="#cat-ind">
+    {{.Label}}
+  </button>
+  {{end}}
+</div>
+{{end}}
+
+{{define "catalog_workspace"}}
+<div class="catalog-layout">
+  <aside class="card cat-panel" aria-labelledby="cat-sidebar-h">
+    <div class="card-header">
+      <h2 id="cat-sidebar-h">Categorie</h2>
+      <span class="muted">{{len .Categories}}</span>
+    </div>
+    <div class="cat-filter">
+      <label for="cat-filter" class="sr-only">Filtra le categorie</label>
+      <input id="cat-filter" type="search" placeholder="Filtra" data-filter="#cat-list" autocomplete="off">
+    </div>
+    <ul class="cat-list" id="cat-list">
+      <li class="cat-item {{if eq .CategoryID 0}}active{{end}}" data-label="tutte">
+        <a class="cat-link" href="/catalog?list_id={{.ListID}}&kind={{.Kind}}"
+          hx-get="/ui/catalog/items?list_id={{.ListID}}&kind={{.Kind}}&category_id=0{{if .IncludeHidden}}&include_hidden=1{{end}}"
+          hx-target="#catalog-items-panel" hx-swap="innerHTML"
+          onclick="this.closest('ul').querySelectorAll('.active').forEach(e=>e.classList.remove('active')); this.parentNode.classList.add('active')">
+          Tutte
+        </a>
+      </li>
+      {{range .Categories}}
+        {{template "catalog_category_item" (catItem $ .)}}
+      {{end}}
+    </ul>
+  </aside>
+
+  <section id="catalog-items-panel" aria-live="polite">
+    {{template "catalog_items_panel" .Items}}
+  </section>
+
+  <div class="monitor-slot"></div>
+</div>
+{{end}}
+
+{{define "catalog_category_item"}}
+<li class="cat-item{{if eq .CategoryID .Item.Category.ID}} active{{end}}{{if .Item.Category.Hidden}} is-hidden{{end}}" id="cat-{{.Item.Category.ID}}"
+  data-label="{{displayName .Item.Category.Name .Item.Category.CustomName}}">
+  <a class="cat-link" href="/catalog?list_id={{.ListID}}&kind={{.Kind}}&category_id={{.Item.Category.ID}}"
+    hx-get="/ui/catalog/items?list_id={{.ListID}}&kind={{.Kind}}&category_id={{.Item.Category.ID}}{{if .IncludeHidden}}&include_hidden=1{{end}}"
+    hx-target="#catalog-items-panel" hx-swap="innerHTML"
+    onclick="this.closest('ul').querySelectorAll('.active').forEach(e=>e.classList.remove('active')); this.parentNode.classList.add('active')"
+    title="{{displayName .Item.Category.Name .Item.Category.CustomName}}{{if .Item.Category.Hidden}} (nascosta a tutte le TV){{end}}">
+    {{if .ShowListName}}<span class="muted">{{.Item.ListName}}</span> {{end}}{{displayName .Item.Category.Name .Item.Category.CustomName}}
+  </a>
+  <span class="muted" style="font-size: 12px;">{{.Count}}</span>
+  <button type="button" class="btn btn-icon"
+    hx-post="/ui/catalog/categories/{{.Item.Category.ID}}/visibility"
+    hx-vals='{"hidden": "{{if .Item.Category.Hidden}}0{{else}}1{{end}}", "list_id": "{{.ListID}}", "kind": "{{.Kind}}", "category_id": "{{.CategoryID}}", "include_hidden": "{{if .IncludeHidden}}1{{else}}0{{end}}"}'
+    hx-target="closest li" hx-swap="outerHTML"
+    title="{{if .Item.Category.Hidden}}Mostra di nuovo alle TV{{else}}Nascondi a tutte le TV{{end}}"
+    aria-label="{{if .Item.Category.Hidden}}Mostra{{else}}Nascondi{{end}} {{displayName .Item.Category.Name .Item.Category.CustomName}}">
+    <svg class="icon"><use href="{{if .Item.Category.Hidden}}#i-eye-off{{else}}#i-eye{{end}}"/></svg>
+  </button>
+</li>
+{{end}}
+
+{{define "catalog_items_panel"}}
+<div class="items-head">
+  <div>
+    {{if .SelectedCategory}}
+    <h2>{{displayName .SelectedCategory.Name .SelectedCategory.CustomName}}
+      {{if .SelectedCategory.Hidden}}<span class="badge badge-warn">nascosta alle TV</span>{{end}}</h2>
+    {{if .SelectedCategory.CustomName}}<span class="muted">Nome originale: {{.SelectedCategory.Name}}</span>{{end}}
+    {{else}}
+    <h2>Tutte le categorie</h2>
+    {{end}}
+  </div>
+  <div class="actions">
+    {{template "kind_switch" .}}
+    {{if .SelectedCategory}}
+    <details class="more">
+      <summary class="btn btn-sm"><svg class="icon"><use href="#i-edit"/></svg> Rinomina</summary>
+      <form class="inline-form" style="margin-top: 8px;"
+        hx-patch="/ui/catalog/categories/{{.SelectedCategory.ID}}" hx-target="#catalog-workspace" hx-swap="innerHTML">
+        <input type="hidden" name="list_id" value="{{.ListID}}">
+        <input type="hidden" name="kind" value="{{.Kind}}">
+        <input type="hidden" name="include_hidden" value="{{if .IncludeHidden}}1{{else}}0{{end}}">
+        <label for="rename-cat" class="sr-only">Nuovo nome</label>
+        <input id="rename-cat" type="text" name="custom_name" value="{{.SelectedCategory.CustomName}}" placeholder="{{.SelectedCategory.Name}}">
+        <button type="submit" class="btn btn-sm btn-primary">Salva nome</button>
+      </form>
+    </details>
+    {{end}}
+  </div>
+</div>
+<div class="item-rows" id="catalog-items-list">
+  {{template "catalog_items_rows" .}}
+</div>
+{{end}}
+
+{{define "catalog_items_rows"}}
+{{range .Streams}}{{template "catalog_stream_row" .}}{{end}}
+{{range .Series}}{{template "catalog_series_row" .}}{{end}}
+{{if and (eq (len .Streams) 0) (eq (len .Series) 0) (eq .Offset 0)}}
+  <p class="empty">Qui non c'è niente{{if not .IncludeHidden}} di visibile: prova "Mostra anche i nascosti"{{end}}.</p>
+{{end}}
+{{if .HasMore}}
+<div id="catalog-load-more" class="load-more">
+  <button type="button" class="btn"
+    hx-get="/ui/catalog/items?list_id={{.ListID}}&kind={{.Kind}}&category_id={{.CategoryID}}{{if .IncludeHidden}}&include_hidden=1{{end}}&offset={{.NextOffset}}&append=1"
+    hx-target="#catalog-load-more" hx-swap="outerHTML" hx-indicator="#cat-ind">
+    Mostra altri {{.PageSize}}
+  </button>
+</div>
+{{end}}
+{{end}}
+
+{{define "catalog_search_panel"}}
+<div class="catalog-layout" style="grid-template-columns: minmax(0, 1fr) minmax(340px, 460px);">
+  <section>
+    <div class="items-head">
+      <h2>Risultati per &ldquo;{{.Query}}&rdquo;</h2>
+      <span class="muted">In tutte le liste</span>
+    </div>
+    <div class="item-rows" id="catalog-search-list">
+      {{template "catalog_search_rows" .}}
+    </div>
+  </section>
+  <div class="monitor-slot"></div>
+</div>
+{{end}}
+
+{{define "catalog_search_rows"}}
+{{range .Items}}
+  {{if .IsSeries}}{{template "catalog_series_row" .Series}}{{else}}{{template "catalog_stream_row" .Stream}}{{end}}
+{{end}}
+{{if and (eq (len .Items) 0) (eq .Offset 0)}}
+  <p class="empty">Nessun risultato per &ldquo;{{.Query}}&rdquo;. Prova con meno parole o senza numeri.</p>
+{{end}}
+{{if .HasMore}}
+<div id="search-load-more" class="load-more">
+  <button type="button" class="btn"
+    hx-get="/ui/catalog/search?q={{.Query}}&list_id={{.ListID}}&kind={{.Kind}}&offset={{.NextOffset}}&append=1"
+    hx-target="#search-load-more" hx-swap="outerHTML" hx-indicator="#cat-ind">
+    Mostra altri risultati
+  </button>
+</div>
+{{end}}
+{{end}}
+
+{{define "catalog_stream_row"}}
+<article class="item-row{{if .Stream.Hidden}} is-hidden{{end}}" id="stream-{{.Stream.ID}}" data-play-row="{{if eq .Stream.Kind "live"}}live{{else}}movie{{end}}:{{.Stream.ID}}">
+  <div class="item-main">
+    {{if .Stream.Logo}}
+      <img src="{{.Stream.Logo}}" alt="" class="item-logo{{if eq .Stream.Kind "movie"}} poster{{end}}" loading="lazy">
+    {{else}}
+      <span class="item-logo-placeholder" aria-hidden="true">{{.Initials}}</span>
+    {{end}}
+    <div style="min-width: 0;">
+      <div class="item-name" title="{{displayName .Stream.Name .Stream.CustomName}}">{{displayName .Stream.Name .Stream.CustomName}}</div>
+      <div class="item-meta">
+        {{if .ListName}}<span>{{.ListName}}</span>{{end}}
+        {{if .Stream.CustomName}}<span>Originale: {{.Stream.Name}}</span>{{end}}
+        {{if eq .Stream.Kind "live"}}{{if .DelayValue}}<span>ritardo {{.DelayValue}} s</span>{{end}}{{else}}<span>{{.Stream.ContainerExt}}</span>{{end}}
+        {{if .Stream.Hidden}}<span class="badge badge-warn">nascosto alle TV</span>{{end}}
+      </div>
+    </div>
+    <div class="item-actions">
+      <button type="button" class="btn btn-play" data-play="{{if eq .Stream.Kind "live"}}live{{else}}movie{{end}}" data-id="{{.Stream.ID}}"
+        data-name="{{displayName .Stream.Name .Stream.CustomName}}" title="Guarda in anteprima" aria-label="Guarda {{displayName .Stream.Name .Stream.CustomName}}">
+        <svg class="icon"><use href="#i-play"/></svg>
+      </button>
+      <button type="button" class="btn btn-icon" aria-pressed="{{if .Stream.Favorite}}true{{else}}false{{end}}"
+        hx-patch="/ui/catalog/streams/{{.Stream.ID}}" hx-vals='{"favorite": "{{if .Stream.Favorite}}0{{else}}1{{end}}"}'
+        hx-target="#stream-{{.Stream.ID}}" hx-swap="outerHTML"
+        title="{{if .Stream.Favorite}}Togli dai preferiti{{else}}Aggiungi ai preferiti delle TV{{end}}" aria-label="Preferito">
+        <svg class="icon"><use href="{{if .Stream.Favorite}}#i-star-on{{else}}#i-star{{end}}"/></svg>
+      </button>
+      <button type="button" class="btn btn-icon"
+        hx-patch="/ui/catalog/streams/{{.Stream.ID}}" hx-vals='{"hidden": "{{if .Stream.Hidden}}0{{else}}1{{end}}"}'
+        hx-target="#stream-{{.Stream.ID}}" hx-swap="outerHTML"
+        title="{{if .Stream.Hidden}}Mostra di nuovo alle TV{{else}}Nascondi alle TV{{end}}" aria-label="{{if .Stream.Hidden}}Mostra{{else}}Nascondi{{end}}">
+        <svg class="icon"><use href="{{if .Stream.Hidden}}#i-eye-off{{else}}#i-eye{{end}}"/></svg>
+      </button>
+      <button type="button" class="btn btn-icon" title="Modifica" aria-label="Modifica"
+        onclick="var d=document.getElementById('edit-{{.Stream.ID}}'); d.hidden=!d.hidden">
+        <svg class="icon"><use href="#i-edit"/></svg>
+      </button>
+    </div>
+  </div>
+  <div class="item-edit" id="edit-{{.Stream.ID}}" hidden>
+    <div class="item-edit-body">
+      <form class="inline-form" hx-patch="/ui/catalog/streams/{{.Stream.ID}}" hx-target="#stream-{{.Stream.ID}}" hx-swap="outerHTML">
+        <label for="rename-stream-{{.Stream.ID}}">Nome sulle TV</label>
+        <input id="rename-stream-{{.Stream.ID}}" type="text" name="custom_name" value="{{.Stream.CustomName}}" placeholder="{{.Stream.Name}}">
+        <button type="submit" class="btn btn-sm">Salva nome</button>
+      </form>
+      {{if eq .Stream.Kind "live"}}
+      <form class="inline-form" hx-put="/ui/catalog/streams/{{.Stream.ID}}/settings" hx-target="#stream-{{.Stream.ID}}" hx-swap="outerHTML">
+        <label for="delay-stream-{{.Stream.ID}}">Buffer di partenza (s)</label>
+        <input id="delay-stream-{{.Stream.ID}}" type="number" step="1" min="0" name="delay_seconds" value="{{.DelayValue}}" placeholder="{{.DefaultDelaySec}} (predefinito)" style="max-width: 170px;">
+        <button type="submit" class="btn btn-sm">Salva</button>
+      </form>
+      {{end}}
+      {{if eq .Stream.Kind "movie"}}
+      <form class="inline-form" hx-post="/ui/catalog/vod/prefetch" hx-target="#prefetch-movie-{{.Stream.ID}}" hx-swap="innerHTML">
+        <input type="hidden" name="kind" value="movie">
+        <input type="hidden" name="id" value="{{.Stream.ID}}">
+        {{template "ttl_select" .}}
+        <button type="submit" class="btn btn-sm btn-primary"><svg class="icon"><use href="#i-down"/></svg> Scarica sul server</button>
+        <span id="prefetch-movie-{{.Stream.ID}}"></span>
+      </form>
+      {{end}}
+    </div>
+  </div>
+</article>
+{{end}}
+
+{{define "catalog_series_row"}}
+<article class="item-row{{if .Series.Hidden}} is-hidden{{end}}" id="series-{{.Series.ID}}">
+  <div class="item-main">
+    {{if .Series.Cover}}
+      <img src="{{.Series.Cover}}" alt="" class="item-logo poster" loading="lazy">
+    {{else}}
+      <span class="item-logo-placeholder" aria-hidden="true">{{.Initials}}</span>
+    {{end}}
+    <div style="min-width: 0;">
+      <div class="item-name" title="{{displayName .Series.Name .Series.CustomName}}">{{displayName .Series.Name .Series.CustomName}}</div>
+      <div class="item-meta">
+        {{if .ListName}}<span>{{.ListName}}</span>{{end}}
+        {{if .Series.CustomName}}<span>Originale: {{.Series.Name}}</span>{{end}}
+        {{if .Series.Hidden}}<span class="badge badge-warn">nascosta alle TV</span>{{end}}
+      </div>
+    </div>
+    <div class="item-actions">
+      <button type="button" class="btn btn-sm"
+        hx-get="/ui/catalog/series/{{.Series.ID}}" hx-target="#series-detail-{{.Series.ID}}" hx-swap="innerHTML">
+        Episodi
+      </button>
+      <button type="button" class="btn btn-icon" aria-pressed="{{if .Series.Favorite}}true{{else}}false{{end}}"
+        hx-patch="/ui/catalog/series/{{.Series.ID}}" hx-vals='{"favorite": "{{if .Series.Favorite}}0{{else}}1{{end}}"}'
+        hx-target="#series-{{.Series.ID}}" hx-swap="outerHTML" title="Preferito" aria-label="Preferito">
+        <svg class="icon"><use href="{{if .Series.Favorite}}#i-star-on{{else}}#i-star{{end}}"/></svg>
+      </button>
+      <button type="button" class="btn btn-icon"
+        hx-patch="/ui/catalog/series/{{.Series.ID}}" hx-vals='{"hidden": "{{if .Series.Hidden}}0{{else}}1{{end}}"}'
+        hx-target="#series-{{.Series.ID}}" hx-swap="outerHTML"
+        title="{{if .Series.Hidden}}Mostra di nuovo alle TV{{else}}Nascondi alle TV{{end}}" aria-label="{{if .Series.Hidden}}Mostra{{else}}Nascondi{{end}}">
+        <svg class="icon"><use href="{{if .Series.Hidden}}#i-eye-off{{else}}#i-eye{{end}}"/></svg>
+      </button>
+      <button type="button" class="btn btn-icon" title="Modifica" aria-label="Modifica"
+        onclick="var d=document.getElementById('sedit-{{.Series.ID}}'); d.hidden=!d.hidden">
+        <svg class="icon"><use href="#i-edit"/></svg>
+      </button>
+    </div>
+  </div>
+  <div class="item-edit" id="sedit-{{.Series.ID}}" hidden>
+    <form class="inline-form" hx-patch="/ui/catalog/series/{{.Series.ID}}" hx-target="#series-{{.Series.ID}}" hx-swap="outerHTML">
+      <label for="rename-series-{{.Series.ID}}">Nome sulle TV</label>
+      <input id="rename-series-{{.Series.ID}}" type="text" name="custom_name" value="{{.Series.CustomName}}" placeholder="{{.Series.Name}}">
+      <button type="submit" class="btn btn-sm">Salva nome</button>
+    </form>
+  </div>
+  <div id="series-detail-{{.Series.ID}}"></div>
+</article>
+{{end}}
+
+{{define "catalog_series_detail"}}
+<div class="series-episodes">
+  {{if .Seasons}}
+    {{range .Seasons}}
+    <div class="season-block">
+      <div class="card-header" style="margin-bottom: 4px;">
+        <h3>Stagione {{.Season}} <span class="muted">· {{len .Episodes}} episodi</span></h3>
+        <form class="inline-form" hx-post="/ui/catalog/vod/prefetch" hx-target="#prefetch-season-{{$.SeriesID}}-{{.Season}}" hx-swap="innerHTML">
+          <input type="hidden" name="kind" value="season">
+          <input type="hidden" name="series_id" value="{{$.SeriesID}}">
+          <input type="hidden" name="season" value="{{.Season}}">
+          {{template "ttl_select" $}}
+          <button type="submit" class="btn btn-sm"><svg class="icon"><use href="#i-down"/></svg> Scarica la stagione</button>
+          <span id="prefetch-season-{{$.SeriesID}}-{{.Season}}"></span>
+        </form>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            {{range .Episodes}}
+            <tr class="item-row" data-play-row="episode:{{.ID}}">
+              <td style="width: 44px;">
+                <button type="button" class="btn btn-play" data-play="episode" data-id="{{.ID}}" data-name="S{{printf "%02d" .Season}}E{{printf "%02d" .Number}} {{.Title}}" aria-label="Guarda l'episodio">
+                  <svg class="icon"><use href="#i-play"/></svg>
+                </button>
+              </td>
+              <td class="mono" style="white-space: nowrap;">S{{printf "%02d" .Season}}E{{printf "%02d" .Number}}</td>
+              <td>{{.Title}}</td>
+              <td style="text-align: right;">
+                <form class="inline-form" style="justify-content: flex-end;" hx-post="/ui/catalog/vod/prefetch" hx-target="#prefetch-ep-{{.ID}}" hx-swap="innerHTML">
+                  <input type="hidden" name="kind" value="episode">
+                  <input type="hidden" name="id" value="{{.ID}}">
+                  {{template "ttl_select" $}}
+                  <button type="submit" class="btn btn-sm btn-icon" title="Scarica sul server" aria-label="Scarica sul server"><svg class="icon"><use href="#i-down"/></svg></button>
+                  <span id="prefetch-ep-{{.ID}}"></span>
+                </form>
+              </td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {{end}}
+  {{else}}
+    <p class="empty">Il provider non ha restituito episodi per questa serie.</p>
+  {{end}}
+</div>
+{{end}}
+
+{{define "prefetch_status"}}
+<span class="badge badge-ok">In coda ({{.Count}}) · <a href="/vod">vedi</a></span>
+{{end}}

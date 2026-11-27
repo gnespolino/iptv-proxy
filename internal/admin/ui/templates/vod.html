@@ -1,0 +1,116 @@
+{{define "vod_page"}}
+{{template "header" .}}
+<div class="page-head">
+  <h1>Film in cache</h1>
+  <div class="actions">
+    <button type="button" class="btn" hx-get="/ui/vod/list" hx-target="#vod-panel" hx-swap="innerHTML" hx-indicator="#vod-ind">
+      Aggiorna
+    </button>
+    <span id="vod-ind" class="htmx-indicator">Aggiornamento...</span>
+  </div>
+</div>
+
+<div id="vod-panel">
+  {{template "vod_panel" .Panel}}
+</div>
+{{template "footer" .}}
+{{end}}
+
+{{define "vod_panel"}}
+{{if .Flash}}
+  <div id="flash" hx-swap-oob="innerHTML"><div class="alert alert-{{.FlashKind}}">{{.Flash}}</div></div>
+{{end}}
+
+<section class="card" aria-labelledby="vod-quota-h">
+  <div class="card-header">
+    <h2 id="vod-quota-h">Uso quota cache</h2>
+    <span class="badge">{{len .Entries}} elementi</span>
+  </div>
+  <div class="progress-wrap">
+    <progress value="{{pct .UsedBytes .MaxBytes}}" max="100"></progress>
+    <div>
+      <strong>{{fmtBytes .UsedBytes}}</strong> / {{if gt .MaxBytes 0}}{{fmtBytes .MaxBytes}} ({{pct .UsedBytes .MaxBytes}}%){{else}}Illimitata{{end}}
+    </div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="vod-entries-h">
+  <h2 id="vod-entries-h">Elementi in cache</h2>
+  {{if .Entries}}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Titolo</th>
+          <th>Avanzamento</th>
+          <th>Stato</th>
+          <th>Scade il</th>
+          <th>Proroga</th>
+          <th>Azioni</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Entries}}
+        <tr>
+          <td>
+            <strong>{{.Entry.Item.Title}}</strong>
+            <div class="muted">
+              <span class="badge">{{.KindLabel}}</span>
+              <span class="mono">{{.Entry.Item.Ext}}</span>
+              {{if .Entry.Prefetched}}<span class="badge">Prefetch</span>{{end}}
+              {{if .Entry.Pinned}}<span class="badge badge-ok">Fissato</span>{{end}}
+            </div>
+          </td>
+          <td>
+            <div class="progress-wrap">
+              <progress value="{{.ProgressPct}}" max="100"></progress>
+              <span class="muted">{{fmtBytes .Entry.Downloaded}} / {{if gt .Entry.Size 0}}{{fmtBytes .Entry.Size}} ({{.ProgressPct}}%){{else}}?{{end}}</span>
+            </div>
+          </td>
+          <td>
+            <span class="badge {{if .Entry.Complete}}badge-ok{{else}}badge-warn{{end}}">
+              {{.Entry.State}}{{if .Entry.Complete}} (completo){{end}}
+            </span>
+          </td>
+          <td>{{fmtExpiry .Entry.ExpiresAt}}</td>
+          <td>
+            <form class="inline-form"
+              hx-put="/ui/vod/{{.Entry.Item.Key}}/expiry"
+              hx-target="#vod-panel"
+              hx-swap="innerHTML">
+              <select name="extend" aria-label="Durata proroga per {{.Entry.Item.Title}}">
+                <option value="24">+24 h</option>
+                <option value="72">+3 giorni</option>
+                <option value="never">nessuna scadenza</option>
+              </select>
+              <button type="submit" class="btn btn-sm">Proroga</button>
+            </form>
+          </td>
+          <td>
+            <div class="actions">
+              <button type="button" class="btn btn-sm"
+                hx-put="/ui/vod/{{.Entry.Item.Key}}/pin"
+                hx-vals='{"pinned": "{{if .Entry.Pinned}}0{{else}}1{{end}}"}'
+                hx-target="#vod-panel"
+                hx-swap="innerHTML">
+                {{if .Entry.Pinned}}Sblocca{{else}}Pin{{end}}
+              </button>
+              <button type="button" class="btn btn-danger btn-sm"
+                hx-delete="/ui/vod/{{.Entry.Item.Key}}"
+                hx-target="#vod-panel"
+                hx-swap="innerHTML"
+                hx-confirm="Eliminare {{.Entry.Item.Title}} dalla cache?">
+                Elimina
+              </button>
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <p class="muted">Nessun elemento nella cache VOD. Puoi avviare un download dal <a href="/catalog?kind=movie">Catalogo</a>.</p>
+  {{end}}
+</section>
+{{end}}

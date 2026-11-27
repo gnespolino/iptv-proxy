@@ -1,0 +1,168 @@
+{{define "dashboard_page"}}
+{{template "header" .}}
+<div class="page-head">
+  <div>
+    <h1>In onda</h1>
+    <p class="muted">Cosa passa adesso sulla connessione verso il provider. Si aggiorna da solo ogni 5 secondi.</p>
+  </div>
+  <div class="actions">
+    <span id="dash-ind" class="htmx-indicator">Aggiornamento…</span>
+    <button type="button" class="btn" hx-get="/ui/dashboard?refresh_account=1" hx-target="#dashboard-panel" hx-swap="innerHTML" hx-indicator="#dash-ind">
+      Chiedi lo stato al provider
+    </button>
+  </div>
+</div>
+
+<div id="dashboard-panel" hx-get="/ui/dashboard" hx-trigger="every 5s" hx-swap="innerHTML">
+  {{template "dashboard_panel" .Panel}}
+</div>
+{{template "footer" .}}
+{{end}}
+
+{{define "dashboard_panel"}}
+{{if .Flash}}
+  <div id="flash" hx-swap-oob="innerHTML"><div class="alert alert-{{.FlashKind}}">{{.Flash}}</div></div>
+{{end}}
+
+{{range .ExternalWarnings}}
+<div class="alert alert-warn" role="alert">
+  Il provider di <strong>{{.ListName}}</strong> conta {{.ActiveConns}} connessioni attive su {{.MaxConns}},
+  ma il proxy ne usa {{.OurSlots}}: qualcuno sta usando l'account da fuori casa, e può far cadere le vostre TV.
+</div>
+{{end}}
+
+<section class="card">
+  <div class="card-header">
+    <h2>Canali in diretta</h2>
+    <span class="muted">{{len .LiveSessions}} {{if eq (len .LiveSessions) 1}}sessione{{else}}sessioni{{end}}</span>
+  </div>
+  {{if .LiveSessions}}
+  <div class="onair-list">
+    {{range .LiveSessions}}
+    <article class="onair {{if .Subscribers}}is-live{{end}}">
+      <span class="onair-dot" aria-hidden="true"></span>
+      <span class="onair-title" title="{{.Name}}">{{.Name}}</span>
+      <button type="button" class="btn-play btn" data-play="live" data-id="{{.StreamID}}" data-name="{{.Name}}" title="Guarda in anteprima" aria-label="Guarda {{.Name}} in anteprima">
+        <svg class="icon"><use href="#i-play"/></svg>
+      </button>
+      <div class="onair-meta">
+        {{if .Subscribers}}
+          {{range $i, $s := .Subscribers}}{{if $i}}, {{end}}{{$s.Name}}{{end}}
+        {{else}}
+          Nessuno sta guardando: si chiude tra poco
+        {{end}}
+        · {{since .Since}}
+        {{if .Reconnects}}· {{.Reconnects}} {{if eq .Reconnects 1}}riconnessione{{else}}riconnessioni{{end}}{{end}}
+      </div>
+      <div class="onair-meta">
+        <div class="meter {{if lt .BufferedAhead.Seconds 5.0}}low{{end}}" title="Buffer davanti al player: {{fmtFloat1 .BufferedAhead.Seconds}} s">
+          <span style="width: {{bufferPct .BufferedAhead.Seconds}}%"></span>
+        </div>
+        Buffer {{fmtFloat1 .BufferedAhead.Seconds}} s{{if ne .State "streaming"}} · {{stateLabel .State}}{{end}}
+      </div>
+    </article>
+    {{end}}
+  </div>
+  {{else}}
+  <p class="empty">Nessun canale in diretta. Quando una TV apre un canale lo vedi qui, con il buffer che ha davanti.</p>
+  {{end}}
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>Connessioni verso il provider</h2>
+  </div>
+  {{if .Lists}}
+  <div class="grid">
+    {{range .Lists}}
+    <article class="card">
+      <div class="card-header">
+        <div>
+          <h3>{{.List.Name}}</h3>
+          <span class="muted">{{if .List.Enabled}}Attiva{{else}}Disattivata{{end}}</span>
+        </div>
+        <span class="badge {{if ge (len .Holders) .Capacity}}badge-live{{else}}badge-ok{{end}}">
+          {{len .Holders}} di {{.Capacity}} in uso
+        </span>
+      </div>
+      {{if .Holders}}
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            {{range .Holders}}
+            <tr>
+              <td data-label="Chi"><strong>{{if .Client}}{{.Client}}{{else}}Download in background{{end}}</strong></td>
+              <td data-label="Cosa">{{holderLabel .Purpose}}</td>
+              <td data-label="Da">{{since .Since}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}
+      <p class="muted">Libera: la prima TV che apre un canale la prende.</p>
+      {{end}}
+      <p class="muted" style="margin: 10px 0 0;">
+        Secondo il provider:
+        {{if .HasAccount}}{{.Account.ActiveConns}} di {{.Account.MaxConnections}} connessioni attive{{if not .AccountLive}} (all'ultimo sync){{end}}{{else}}non ancora letto{{end}}.
+        {{if .AccountErr}}<span class="badge badge-danger" title="{{.AccountErr}}">verifica non riuscita</span>{{end}}
+      </p>
+      {{if .Holders}}
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="btn btn-danger btn-sm"
+          hx-post="/ui/live/takeover"
+          hx-vals='{"list_id": "{{.List.ID}}"}'
+          hx-target="#dashboard-panel"
+          hx-swap="innerHTML"
+          hx-confirm="Interrompere chi sta usando la connessione di {{.List.Name}}? La TV vedrà il canale fermarsi.">
+          Libera la connessione
+        </button>
+      </div>
+      {{end}}
+    </article>
+    {{end}}
+  </div>
+  {{else}}
+  <p class="empty">Nessuna lista configurata. <a href="/lists">Aggiungi la lista del provider</a>.</p>
+  {{end}}
+</section>
+
+<div class="grid">
+  <section class="card">
+    <div class="card-header">
+      <h2>Catalogo e guida TV</h2>
+      <a href="/lists" class="btn btn-sm">Gestisci liste</a>
+    </div>
+    {{range .Lists}}
+    <div class="stat-row" style="margin-bottom: 10px;">
+      <div class="stat">
+        <strong>{{.List.Name}}</strong>
+        <span>
+          {{if .Sync.Running}}Aggiornamento in corso…
+          {{else if .SyncError}}<span class="badge badge-danger">Errore</span> {{.SyncError}}
+          {{else if not .LastSync.IsZero}}Catalogo aggiornato {{fmtTime .LastSync}}
+          {{else}}Catalogo mai scaricato{{end}}
+        </span>
+      </div>
+      <div class="stat">
+        <strong>{{if not .EPG.UpdatedAt.IsZero}}{{.EPG.Programmes}}{{else}}·{{end}}</strong>
+        <span>{{if .EPG.LastError}}Guida: {{.EPG.LastError}}{{else if not .EPG.UpdatedAt.IsZero}}programmi in guida su {{.EPG.Channels}} canali{{else}}guida non ancora scaricata{{end}}</span>
+      </div>
+    </div>
+    {{else}}
+    <p class="muted">Nessuna lista.</p>
+    {{end}}
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <h2>Film in cache</h2>
+      <a href="/vod" class="btn btn-sm">Apri</a>
+    </div>
+    <div class="progress-wrap">
+      <progress value="{{pct .VODUsed .VODMax}}" max="100" aria-label="Spazio usato"></progress>
+      <div><strong>{{fmtBytes .VODUsed}}</strong> di {{if gt .VODMax 0}}{{fmtBytes .VODMax}}{{else}}spazio illimitato{{end}} · {{.VODCount}} {{if eq .VODCount 1}}elemento{{else}}elementi{{end}}</div>
+    </div>
+  </section>
+</div>
+{{end}}

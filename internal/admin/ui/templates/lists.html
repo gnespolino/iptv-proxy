@@ -1,0 +1,175 @@
+{{define "lists_page"}}
+{{template "header" .}}
+<div class="page-head">
+  <h1>Liste IPTV</h1>
+</div>
+
+<div id="lists-panel">
+  {{template "lists_panel" .Panel}}
+</div>
+{{template "footer" .}}
+{{end}}
+
+{{define "lists_panel"}}
+{{if .Flash}}
+  <div id="flash" hx-swap-oob="innerHTML"><div class="alert alert-{{.FlashKind}}">{{.Flash}}</div></div>
+{{end}}
+
+<section class="card" aria-labelledby="lists-list-h">
+  <div class="card-header">
+    <h2 id="lists-list-h">Liste configurate</h2>
+    <span class="badge">{{len .Lists}}</span>
+  </div>
+  {{if .Lists}}
+  {{range .Lists}}
+  <article class="card" id="list-card-{{.List.ID}}">
+    <div class="card-header">
+      <div>
+        <h3>{{.List.Name}} <span class="muted mono">#{{.List.ID}}</span></h3>
+        <div class="muted mono">{{.List.BaseURL}} · utente: <strong>{{.List.Username}}</strong> · password: {{if .HasPassword}}configurata{{else}}non impostata{{end}}</div>
+      </div>
+      <div class="actions">
+        {{if .List.Enabled}}<span class="badge badge-ok">Abilitata</span>{{else}}<span class="badge badge-warn">Disabilitata</span>{{end}}
+        <span class="badge">Max conn: {{if gt .List.MaxConns 0}}{{.List.MaxConns}}{{else}}auto{{end}}</span>
+      </div>
+    </div>
+
+    <div class="grid" style="margin-bottom: 0.75rem;">
+      <div>
+        <strong>Stato Sync:</strong>
+        {{if .Sync.Running}}
+          <span class="badge badge-warn">In corso...</span>
+        {{else if .SyncError}}
+          <span class="badge badge-danger">Errore</span>
+          <div class="muted">{{.SyncError}}</div>
+        {{else if not .LastSync.IsZero}}
+          <span class="badge badge-ok">Ultimo sync: {{fmtTime .LastSync}}</span>
+          {{if .HasSyncStats}}
+          <div class="muted">
+            Aggiunti: {{.Sync.LastStats.Added}} · Aggiornati: {{.Sync.LastStats.Updated}} ·
+            Rimossi: {{.Sync.LastStats.Removed}} · Ripristinati: {{.Sync.LastStats.Restored}} ·
+            Durata: {{fmtDuration .Sync.LastStats.Duration}}
+          </div>
+          {{end}}
+        {{else}}
+          <span class="muted">Mai sincronizzata</span>
+        {{end}}
+        {{if not .Sync.NextRun.IsZero}}
+          <div class="muted">Prossimo sync: {{fmtTime .Sync.NextRun}}</div>
+        {{end}}
+      </div>
+      <div>
+        <strong>Stato EPG:</strong>
+        {{if .EPG.LastError}}
+          <span class="badge badge-danger">Errore</span>
+          <div class="muted">{{.EPG.LastError}}</div>
+        {{else if not .EPG.UpdatedAt.IsZero}}
+          <span class="badge badge-ok">Aggiornato: {{fmtTime .EPG.UpdatedAt}}</span>
+          <div class="muted">Canali: {{.EPG.Channels}} · Programmi: {{.EPG.Programmes}}</div>
+        {{else}}
+          <span class="muted">Mai aggiornato</span>
+        {{end}}
+      </div>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn btn-primary btn-sm"
+        hx-post="/ui/lists/{{.List.ID}}/sync"
+        hx-target="#lists-panel"
+        hx-swap="innerHTML"
+        hx-indicator="#sync-ind-{{.List.ID}}">
+        Sync ora
+      </button>
+      <button type="button" class="btn btn-sm"
+        hx-post="/ui/lists/{{.List.ID}}/epg"
+        hx-target="#lists-panel"
+        hx-swap="innerHTML"
+        hx-indicator="#sync-ind-{{.List.ID}}">
+        Aggiorna EPG
+      </button>
+      <button type="button" class="btn btn-danger btn-sm"
+        hx-delete="/ui/lists/{{.List.ID}}"
+        hx-target="#lists-panel"
+        hx-swap="innerHTML"
+        hx-confirm="Eliminare la lista {{.List.Name}} e tutto il suo catalogo?">
+        Elimina
+      </button>
+      <span id="sync-ind-{{.List.ID}}" class="htmx-indicator">Operazione in corso...</span>
+    </div>
+
+    <details style="margin-top: 0.75rem;">
+      <summary>Modifica lista</summary>
+      <form hx-post="/ui/lists/{{.List.ID}}" hx-target="#lists-panel" hx-swap="innerHTML" style="margin-top: 0.65rem;">
+        <div class="form-grid">
+          <div class="field">
+            <label for="list-name-{{.List.ID}}">Nome</label>
+            <input id="list-name-{{.List.ID}}" type="text" name="name" value="{{.List.Name}}" required>
+          </div>
+          <div class="field">
+            <label for="list-url-{{.List.ID}}">URL base</label>
+            <input id="list-url-{{.List.ID}}" type="url" name="base_url" value="{{.List.BaseURL}}" required>
+          </div>
+          <div class="field">
+            <label for="list-user-{{.List.ID}}">Username</label>
+            <input id="list-user-{{.List.ID}}" type="text" name="username" value="{{.List.Username}}" required>
+          </div>
+          <div class="field">
+            <label for="list-pass-{{.List.ID}}">Nuova password (opzionale)</label>
+            <input id="list-pass-{{.List.ID}}" type="password" name="password" value="" autocomplete="new-password" placeholder="Lascia vuoto per mantenere">
+          </div>
+          <div class="field">
+            <label for="list-conns-{{.List.ID}}">Max connessioni (0 = auto)</label>
+            <input id="list-conns-{{.List.ID}}" type="number" name="max_conns" min="0" value="{{.List.MaxConns}}">
+          </div>
+          <div class="field-check">
+            <input id="list-en-{{.List.ID}}" type="checkbox" name="enabled" value="1" {{if .List.Enabled}}checked{{end}}>
+            <label for="list-en-{{.List.ID}}">Lista abilitata</label>
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 0.75rem;">
+          <button type="submit" class="btn btn-primary btn-sm">Salva modifiche</button>
+        </div>
+      </form>
+    </details>
+  </article>
+  {{end}}
+  {{else}}
+  <p class="muted">Nessuna lista configurata.</p>
+  {{end}}
+</section>
+
+<section class="card" aria-labelledby="lists-add-h">
+  <h2 id="lists-add-h">Aggiungi nuova lista</h2>
+  <form hx-post="/ui/lists" hx-target="#lists-panel" hx-swap="innerHTML">
+    <div class="form-grid">
+      <div class="field">
+        <label for="new-list-name">Nome</label>
+        <input id="new-list-name" type="text" name="name" placeholder="es. Principale" required>
+      </div>
+      <div class="field">
+        <label for="new-list-url">URL base provider</label>
+        <input id="new-list-url" type="url" name="base_url" placeholder="provider.example:80" required>
+      </div>
+      <div class="field">
+        <label for="new-list-user">Username</label>
+        <input id="new-list-user" type="text" name="username" required>
+      </div>
+      <div class="field">
+        <label for="new-list-pass">Password</label>
+        <input id="new-list-pass" type="password" name="password" autocomplete="new-password" required>
+      </div>
+      <div class="field">
+        <label for="new-list-conns">Max connessioni (0 = auto)</label>
+        <input id="new-list-conns" type="number" name="max_conns" min="0" value="0">
+      </div>
+      <div class="field-check">
+        <input id="new-list-en" type="checkbox" name="enabled" value="1" checked>
+        <label for="new-list-en">Lista abilitata</label>
+      </div>
+    </div>
+    <div class="actions" style="margin-top: 0.75rem;">
+      <button type="submit" class="btn btn-primary">Aggiungi lista</button>
+    </div>
+  </form>
+</section>
+{{end}}
