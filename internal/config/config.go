@@ -39,6 +39,7 @@ type Config struct {
 	OIDCRedirectURL   string        // IPTVP_OIDC_REDIRECT_URL, optional: OIDC callback URL (defaults to PublicAdminURL + "/auth/callback")
 	OIDCAllowedUsers  []string      // IPTVP_OIDC_ALLOWED_USERS, optional: comma-separated preferred_username or email list
 	OIDCRequiredRole  string        // IPTVP_OIDC_REQUIRED_ROLE, optional: required realm or client role
+	OIDCInternalURL   string        // IPTVP_OIDC_INTERNAL_URL, optional: provider base URL for server-to-server calls
 	BootstrapListURL  string        // IPTVP_BOOTSTRAP_LIST_URL, optional get.php or Xtream base URL
 	BootstrapProfiles string        // IPTVP_BOOTSTRAP_PROFILES, optional comma-separated name:username:password
 	PublicURL         string        // IPTVP_PUBLIC_URL, optional: how the TVs reach the stream listener, e.g. http://192.168.1.10:8095
@@ -196,6 +197,7 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	cfg.OIDCRequiredRole = strings.TrimSpace(getenv("IPTVP_OIDC_REQUIRED_ROLE"))
+	cfg.OIDCInternalURL = strings.TrimRight(strings.TrimSpace(getenv("IPTVP_OIDC_INTERNAL_URL")), "/")
 
 	if cfg.OIDCEnabled() {
 		if cfg.OIDCRedirectURL == "" {

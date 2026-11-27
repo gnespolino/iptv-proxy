@@ -45,8 +45,13 @@ type OIDCConfig struct {
 	RedirectURL  string
 	AllowedUsers []string
 	RequiredRole string
-	HTTPClient   *http.Client     // optional; defaults to a client with oidcHTTPTimeout
-	Now          func() time.Time // optional; defaults to time.Now
+	// InternalURL, when set (e.g. http://keycloak:8080), is used instead of the issuer's scheme://host for
+	// the server-to-server calls (discovery, JWKS, token), passing the public host in X-Forwarded-* so the
+	// provider keeps issuing tokens for the public issuer. Useful when the public address is not reachable
+	// from inside the container (e.g. Tailscale Serve).
+	InternalURL string
+	HTTPClient  *http.Client     // optional; defaults to a client with oidcHTTPTimeout
+	Now         func() time.Time // optional; defaults to time.Now
 }
 
 // LogValue redacts ClientSecret when OIDCConfig is logged via slog.
@@ -140,6 +145,15 @@ func newOIDCAuth(cfg OIDCConfig, st *store.Store, lg *slog.Logger) *oidcAuth {
 		nowFn = time.Now
 	}
 	cfg.Issuer = strings.TrimRight(strings.TrimSpace(cfg.Issuer), "/")
+	if cfg.InternalURL != "" {
+		if rt, err := newInternalRewrite(cfg.Issuer, cfg.InternalURL, cl.Transport); err != nil {
+			lg.Warn("ignoring invalid OIDC internal URL", "err", err)
+		} else {
+			c := *cl
+			c.Transport = rt
+			cl = &c
+		}
+	}
 	return &oidcAuth{
 		cfg:       cfg,
 		st:        st,
@@ -849,4 +863,44 @@ func randomURLToken(n int) (string, error) {
 func hashAdminToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
+}
+
+// internalRewrite sends requests addressed to the issuer's public origin to an internal origin instead,
+// telling the provider the public host through X-Forwarded-Host/Proto/Port.
+type internalRewrite struct {
+	public, internal *url.URL
+	next             http.RoundTripper
+}
+
+func newInternalRewrite(issuer, internal string, next http.RoundTripper) (*internalRewrite, error) {
+	pub, err := url.Parse(issuer)
+	if err != nil || pub.Scheme == "" || pub.Host == "" {
+		return nil, fmt.Errorf("invalid issuer %q", issuer)
+	}
+	in, err := url.Parse(internal)
+	if err != nil || (in.Scheme != "http" && in.Scheme != "https") || in.Host == "" {
+		return nil, fmt.Errorf("invalid internal URL %q", internal)
+	}
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return &internalRewrite{public: pub, internal: in, next: next}, nil
+}
+
+func (t *internalRewrite) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.EqualFold(req.URL.Scheme, t.public.Scheme) || !strings.EqualFold(req.URL.Host, t.public.Host) {
+		return t.next.RoundTrip(req)
+	}
+	r := req.Clone(req.Context())
+	r.URL.Scheme = t.internal.Scheme
+	r.URL.Host = t.internal.Host
+	r.Host = t.internal.Host
+	r.Header.Set("X-Forwarded-Host", t.public.Host)
+	r.Header.Set("X-Forwarded-Proto", t.public.Scheme)
+	port := t.public.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[strings.ToLower(t.public.Scheme)]
+	}
+	r.Header.Set("X-Forwarded-Port", port)
+	return t.next.RoundTrip(r)
 }

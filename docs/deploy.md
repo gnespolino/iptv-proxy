@@ -66,6 +66,11 @@ IPTVP_OIDC_CLIENT_SECRET=<client-secret-generato-da-keycloak>
 # Almeno uno tra ALLOWED_USERS e REQUIRED_ROLE è obbligatorio:
 IPTVP_OIDC_ALLOWED_USERS=utente1,utente2@example.invalid
 # IPTVP_OIDC_REQUIRED_ROLE=iptv-admin
+# Facoltativa: indirizzo del provider raggiungibile dal container, per discovery, chiavi e token.
+# Serve quando l'indirizzo pubblico non è raggiungibile da dentro Docker (es. Keycloak dietro
+# Tailscale Serve sullo stesso host). L'issuer resta quello pubblico (passato in X-Forwarded-*):
+# il provider deve fidarsi di questi header (Keycloak: KC_PROXY_HEADERS=xforwarded).
+# IPTVP_OIDC_INTERNAL_URL=http://keycloak:8080
 # Imposta a false per disattivare del tutto la Basic auth quando OIDC è attivo:
 IPTVP_ADMIN_BASIC_AUTH=true
 ```

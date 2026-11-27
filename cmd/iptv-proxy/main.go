@@ -49,6 +49,7 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, _ io
 			RedirectURL:  cfg.OIDCRedirectURL,
 			AllowedUsers: cfg.OIDCAllowedUsers,
 			RequiredRole: cfg.OIDCRequiredRole,
+			InternalURL:  cfg.OIDCInternalURL,
 		}
 		attrs = append(attrs, "oidc_issuer", cfg.OIDCIssuer, "oidc_client_id", cfg.OIDCClientID, "admin_basic_auth", cfg.AdminBasicAuth)
 	}
