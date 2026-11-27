@@ -47,6 +47,51 @@ proxy autenticato o, se usi Tailscale, con:
 tailscale serve --bg --https=9446 http://127.0.0.1:8096
 ```
 
+## Accesso admin con Keycloak (OIDC)
+
+Il pannello admin supporta il login SSO tramite OpenID Connect (Authorization Code + PKCE S256), mantenendo la
+Basic auth come riserva per API o emergenze (`IPTVP_ADMIN_BASIC_AUTH=true` di default).
+
+### Variabili `.env`
+
+OIDC si attiva solo quando sono impostati sia `IPTVP_OIDC_ISSUER` sia `IPTVP_OIDC_CLIENT_ID`:
+
+```
+IPTVP_PUBLIC_ADMIN_URL=https://<host-admin>:9446
+IPTVP_OIDC_ISSUER=https://<host-keycloak>:9444/realms/<realm>
+IPTVP_OIDC_CLIENT_ID=iptv-proxy
+IPTVP_OIDC_CLIENT_SECRET=<client-secret-generato-da-keycloak>
+# Facoltativo: se omesso viene derivato come ${IPTVP_PUBLIC_ADMIN_URL}/auth/callback
+# IPTVP_OIDC_REDIRECT_URL=https://<host-admin>:9446/auth/callback
+# Almeno uno tra ALLOWED_USERS e REQUIRED_ROLE è obbligatorio:
+IPTVP_OIDC_ALLOWED_USERS=utente1,utente2@example.invalid
+# IPTVP_OIDC_REQUIRED_ROLE=iptv-admin
+# Imposta a false per disattivare del tutto la Basic auth quando OIDC è attivo:
+IPTVP_ADMIN_BASIC_AUTH=true
+```
+
+### Configurazione del client in Keycloak
+
+Nel realm scelto, crea un client OpenID Connect (`Clients → Create client`):
+
+- **Client type**: `OpenID Connect`
+- **Client ID**: `iptv-proxy`
+- **Client authentication**: **On** (client confidenziale; copia il secret dalla scheda **Credentials** in `IPTVP_OIDC_CLIENT_SECRET`)
+- **Authentication flow**: abilita **Standard flow** (Authorization Code); disabilita Direct access grants e Implicit flow.
+- **Root URL**: `https://<host-admin>:9446`
+- **Valid redirect URIs**: `https://<host-admin>:9446/auth/callback`
+- **Valid post logout redirect URIs**: `https://<host-admin>:9446/*`
+- **Web origins**: `https://<host-admin>:9446`
+- **PKCE**: nella scheda **Advanced → Proof Key for Code Exchange Code Challenge Method**, puoi impostare `S256`.
+
+#### Ruoli e mapper (se usi `IPTVP_OIDC_REQUIRED_ROLE`)
+
+Il proxy legge i ruoli dall'ID token sia da `realm_access.roles` (ruoli di realm) sia da
+`resource_access.<client_id>.roles` (ruoli del client). In Keycloak i ruoli non sono sempre inclusi nell'ID token di
+default: verifica nella scheda **Client scopes → `roles` → Mappers** che i mapper **realm roles** e/o
+**client roles** abbiano **Add to ID token** abilitato (oppure aggiungi un mapper dedicato sullo scope del client).
+Assegna poi il ruolo scelto (es. `iptv-admin`) agli utenti autorizzati.
+
 ## Verifica
 
 ```bash

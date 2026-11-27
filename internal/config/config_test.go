@@ -3,6 +3,7 @@ package config
 import (
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -42,6 +43,7 @@ func TestLoad(t *testing.T) {
 				EPGInterval:      12 * time.Hour,
 				AdminUser:        "admin",
 				AdminPassword:    "secret",
+				AdminBasicAuth:   true,
 				LogFormat:        "text",
 				LogLevel:         slog.LevelInfo,
 			},
@@ -87,6 +89,7 @@ func TestLoad(t *testing.T) {
 				EPGInterval:       24 * time.Hour,
 				AdminUser:         "operator",
 				AdminPassword:     "s3cr3t",
+				AdminBasicAuth:    true,
 				BootstrapListURL:  "http://provider.invalid:8080/get.php?username=u1&password=p1",
 				BootstrapProfiles: "Salotto:salotto:p1,Camera:camera:p2",
 				LogFormat:         "json",
@@ -116,6 +119,7 @@ func TestLoad(t *testing.T) {
 				EPGInterval:      12 * time.Hour,
 				AdminUser:        "admin",
 				AdminPassword:    "secret",
+				AdminBasicAuth:   true,
 				LogFormat:        "text",
 				LogLevel:         slog.LevelInfo,
 			},
@@ -223,6 +227,7 @@ func TestLoad(t *testing.T) {
 				EPGInterval:      12 * time.Hour,
 				AdminUser:        "admin",
 				AdminPassword:    "secret",
+				AdminBasicAuth:   true,
 				LogFormat:        "text",
 				LogLevel:         slog.LevelInfo,
 			},
@@ -281,7 +286,7 @@ func TestLoad(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load() unexpected error: %v", err)
 			}
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Load() mismatch:\n got: %+v\nwant: %+v", got, tc.want)
 			}
 		})
@@ -310,4 +315,102 @@ func TestLoadPlayerURL(t *testing.T) {
 	if cfg.PlayerURL != "/custom-watch" {
 		t.Fatalf("PlayerURL = %q, want /custom-watch", cfg.PlayerURL)
 	}
+}
+
+func TestLoadOIDC(t *testing.T) {
+	t.Run("explicit redirect and allowed users", func(t *testing.T) {
+		cfg, err := Load(mapGetenv(map[string]string{
+			"IPTVP_ADMIN_PASSWORD":     "secret",
+			"IPTVP_OIDC_ISSUER":        "https://idp.example.invalid/realms/home/",
+			"IPTVP_OIDC_CLIENT_ID":     "iptv-proxy",
+			"IPTVP_OIDC_CLIENT_SECRET": "client-secret-demo",
+			"IPTVP_OIDC_REDIRECT_URL":  "https://admin.example.invalid:9446/auth/callback",
+			"IPTVP_OIDC_ALLOWED_USERS": "alice, bob@example.invalid , ",
+		}))
+		if err != nil {
+			t.Fatalf("Load() unexpected error: %v", err)
+		}
+		if !cfg.OIDCEnabled() {
+			t.Fatal("OIDCEnabled() = false, want true")
+		}
+		if cfg.OIDCIssuer != "https://idp.example.invalid/realms/home" {
+			t.Fatalf("OIDCIssuer = %q, want trimmed URL", cfg.OIDCIssuer)
+		}
+		if cfg.OIDCRedirectURL != "https://admin.example.invalid:9446/auth/callback" {
+			t.Fatalf("OIDCRedirectURL = %q", cfg.OIDCRedirectURL)
+		}
+		wantUsers := []string{"alice", "bob@example.invalid"}
+		if !reflect.DeepEqual(cfg.OIDCAllowedUsers, wantUsers) {
+			t.Fatalf("OIDCAllowedUsers = %v, want %v", cfg.OIDCAllowedUsers, wantUsers)
+		}
+		if !cfg.AdminBasicAuth {
+			t.Fatal("AdminBasicAuth = false, want true by default")
+		}
+	})
+
+	t.Run("derived redirect from public admin url and basic disabled", func(t *testing.T) {
+		cfg, err := Load(mapGetenv(map[string]string{
+			"IPTVP_ADMIN_BASIC_AUTH":   "false",
+			"IPTVP_PUBLIC_ADMIN_URL":   "https://admin.example.invalid:9446/",
+			"IPTVP_OIDC_ISSUER":        "https://idp.example.invalid/realms/home",
+			"IPTVP_OIDC_CLIENT_ID":     "iptv-proxy",
+			"IPTVP_OIDC_REQUIRED_ROLE": "iptv-admin",
+		}))
+		if err != nil {
+			t.Fatalf("Load() unexpected error: %v", err)
+		}
+		if cfg.OIDCRedirectURL != "https://admin.example.invalid:9446/auth/callback" {
+			t.Fatalf("OIDCRedirectURL = %q, want derived callback URL", cfg.OIDCRedirectURL)
+		}
+		if cfg.AdminBasicAuth {
+			t.Fatal("AdminBasicAuth = true, want false")
+		}
+		if cfg.OIDCRequiredRole != "iptv-admin" {
+			t.Fatalf("OIDCRequiredRole = %q, want iptv-admin", cfg.OIDCRequiredRole)
+		}
+	})
+
+	t.Run("missing redirect and public admin url fails", func(t *testing.T) {
+		_, err := Load(mapGetenv(map[string]string{
+			"IPTVP_ADMIN_PASSWORD":     "secret",
+			"IPTVP_OIDC_ISSUER":        "https://idp.example.invalid/realms/home",
+			"IPTVP_OIDC_CLIENT_ID":     "iptv-proxy",
+			"IPTVP_OIDC_ALLOWED_USERS": "alice",
+		}))
+		if err == nil {
+			t.Fatal("expected error when redirect URL and public admin URL are both missing")
+		}
+	})
+
+	t.Run("missing allowed users and required role fails", func(t *testing.T) {
+		_, err := Load(mapGetenv(map[string]string{
+			"IPTVP_ADMIN_PASSWORD":    "secret",
+			"IPTVP_OIDC_ISSUER":       "https://idp.example.invalid/realms/home",
+			"IPTVP_OIDC_CLIENT_ID":    "iptv-proxy",
+			"IPTVP_OIDC_REDIRECT_URL": "https://admin.example.invalid/auth/callback",
+		}))
+		if err == nil {
+			t.Fatal("expected error when neither allowed users nor required role is set")
+		}
+	})
+
+	t.Run("basic auth false without oidc fails", func(t *testing.T) {
+		_, err := Load(mapGetenv(map[string]string{
+			"IPTVP_ADMIN_PASSWORD":   "secret",
+			"IPTVP_ADMIN_BASIC_AUTH": "false",
+		}))
+		if err == nil {
+			t.Fatal("expected error when disabling basic auth without OIDC")
+		}
+	})
+
+	t.Run("invalid oidc issuer fails", func(t *testing.T) {
+		_, err := Load(mapGetenv(map[string]string{
+			"IPTVP_ADMIN_PASSWORD": "secret",
+			"IPTVP_OIDC_ISSUER":    "ftp://idp.example.invalid/realms/home",
+		}))
+		if err == nil {
+			t.Fatal("expected error for non-http OIDC issuer")
+		}
+	})
 }

@@ -30,13 +30,26 @@ type Config struct {
 	SyncInterval      time.Duration // IPTVP_SYNC_INTERVAL, default 6h
 	EPGInterval       time.Duration // IPTVP_EPG_INTERVAL, default 12h
 	AdminUser         string        // IPTVP_ADMIN_USER, default "admin"
-	AdminPassword     string        // IPTVP_ADMIN_PASSWORD, required (error if empty)
+	AdminPassword     string        // IPTVP_ADMIN_PASSWORD, required when AdminBasicAuth is true
+	AdminBasicAuth    bool          // IPTVP_ADMIN_BASIC_AUTH, default true (can be false only when OIDC is enabled)
+	PublicAdminURL    string        // IPTVP_PUBLIC_ADMIN_URL, optional: public URL of the admin panel, e.g. https://host:9446
+	OIDCIssuer        string        // IPTVP_OIDC_ISSUER, optional: OIDC issuer URL (enables OIDC with OIDCClientID)
+	OIDCClientID      string        // IPTVP_OIDC_CLIENT_ID, optional: OIDC client ID
+	OIDCClientSecret  string        // IPTVP_OIDC_CLIENT_SECRET, optional: OIDC confidential client secret (redacted in logs)
+	OIDCRedirectURL   string        // IPTVP_OIDC_REDIRECT_URL, optional: OIDC callback URL (defaults to PublicAdminURL + "/auth/callback")
+	OIDCAllowedUsers  []string      // IPTVP_OIDC_ALLOWED_USERS, optional: comma-separated preferred_username or email list
+	OIDCRequiredRole  string        // IPTVP_OIDC_REQUIRED_ROLE, optional: required realm or client role
 	BootstrapListURL  string        // IPTVP_BOOTSTRAP_LIST_URL, optional get.php or Xtream base URL
 	BootstrapProfiles string        // IPTVP_BOOTSTRAP_PROFILES, optional comma-separated name:username:password
 	PublicURL         string        // IPTVP_PUBLIC_URL, optional: how the TVs reach the stream listener, e.g. http://192.168.1.10:8095
 	PlayerURL         string        // IPTVP_PLAYER_URL, optional: override URL for the "Guarda" link in the admin panel (default "/watch")
 	LogFormat         string        // IPTVP_LOG_FORMAT: "text" | "json", default "text"
 	LogLevel          slog.Level    // IPTVP_LOG_LEVEL: debug|info|warn|error, default info
+}
+
+// OIDCEnabled reports whether OIDC authentication is configured and active.
+func (c Config) OIDCEnabled() bool {
+	return c.OIDCIssuer != "" && c.OIDCClientID != ""
 }
 
 // Load reads configuration from the environment via getenv.
@@ -60,6 +73,7 @@ func Load(getenv func(string) string) (Config, error) {
 		SyncInterval:     6 * time.Hour,
 		EPGInterval:      12 * time.Hour,
 		AdminUser:        "admin",
+		AdminBasicAuth:   true,
 		LogFormat:        "text",
 		LogLevel:         slog.LevelInfo,
 	}
@@ -148,8 +162,58 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.AdminUser = v
 	}
 
+	if cfg.AdminBasicAuth, err = parseBool(getenv, "IPTVP_ADMIN_BASIC_AUTH", cfg.AdminBasicAuth); err != nil {
+		return Config{}, err
+	}
+
+	if v := strings.TrimRight(strings.TrimSpace(getenv("IPTVP_PUBLIC_ADMIN_URL")), "/"); v != "" {
+		if err := validateHTTPURL(v, "IPTVP_PUBLIC_ADMIN_URL"); err != nil {
+			return Config{}, err
+		}
+		cfg.PublicAdminURL = v
+	}
+
+	if v := strings.TrimRight(strings.TrimSpace(getenv("IPTVP_OIDC_ISSUER")), "/"); v != "" {
+		if err := validateHTTPURL(v, "IPTVP_OIDC_ISSUER"); err != nil {
+			return Config{}, err
+		}
+		cfg.OIDCIssuer = v
+	}
+	cfg.OIDCClientID = strings.TrimSpace(getenv("IPTVP_OIDC_CLIENT_ID"))
+	cfg.OIDCClientSecret = strings.TrimSpace(getenv("IPTVP_OIDC_CLIENT_SECRET"))
+
+	if v := strings.TrimSpace(getenv("IPTVP_OIDC_REDIRECT_URL")); v != "" {
+		if err := validateHTTPURL(v, "IPTVP_OIDC_REDIRECT_URL"); err != nil {
+			return Config{}, err
+		}
+		cfg.OIDCRedirectURL = v
+	}
+	if raw := strings.TrimSpace(getenv("IPTVP_OIDC_ALLOWED_USERS")); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if u := strings.TrimSpace(part); u != "" {
+				cfg.OIDCAllowedUsers = append(cfg.OIDCAllowedUsers, u)
+			}
+		}
+	}
+	cfg.OIDCRequiredRole = strings.TrimSpace(getenv("IPTVP_OIDC_REQUIRED_ROLE"))
+
+	if cfg.OIDCEnabled() {
+		if cfg.OIDCRedirectURL == "" {
+			if cfg.PublicAdminURL != "" {
+				cfg.OIDCRedirectURL = cfg.PublicAdminURL + "/auth/callback"
+			} else {
+				return Config{}, errors.New("IPTVP_OIDC_REDIRECT_URL (or IPTVP_PUBLIC_ADMIN_URL) is required when OIDC is enabled")
+			}
+		}
+		if len(cfg.OIDCAllowedUsers) == 0 && cfg.OIDCRequiredRole == "" {
+			return Config{}, errors.New("IPTVP_OIDC_ALLOWED_USERS or IPTVP_OIDC_REQUIRED_ROLE is required when OIDC is enabled")
+		}
+	} else if !cfg.AdminBasicAuth {
+		return Config{}, errors.New("IPTVP_ADMIN_BASIC_AUTH=false requires OIDC to be configured")
+	}
+
 	cfg.AdminPassword = getenv("IPTVP_ADMIN_PASSWORD")
-	if cfg.AdminPassword == "" {
+	if cfg.AdminBasicAuth && cfg.AdminPassword == "" {
 		return Config{}, errors.New("IPTVP_ADMIN_PASSWORD is required")
 	}
 
@@ -225,6 +289,26 @@ func parseDuration(getenv func(string) string, key string, def time.Duration) (t
 		return 0, fmt.Errorf("invalid %s %q: %w", key, v, err)
 	}
 	return d, nil
+}
+
+func parseBool(getenv func(string) string, key string, def bool) (bool, error) {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return def, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("invalid %s %q: %w", key, v, err)
+	}
+	return b, nil
+}
+
+func validateHTTPURL(raw, key string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s must be a valid http or https URL", key)
+	}
+	return nil
 }
 
 func parseLogLevel(raw string) (slog.Level, error) {

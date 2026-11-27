@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -32,11 +33,13 @@ const (
 
 // Options configures the admin API and HTTP handler.
 type Options struct {
-	C        *app.Components
-	User     string
-	Password string
-	Version  string
-	Logger   *slog.Logger
+	C            *app.Components
+	User         string
+	Password     string
+	Version      string
+	Logger       *slog.Logger
+	OIDC         *OIDCConfig // optional; nil disables OIDC
+	DisableBasic bool        // when true (only effective with OIDC enabled), Basic auth is disabled
 }
 
 type api struct {
@@ -119,13 +122,28 @@ func NewAPI(opt Options) *http.ServeMux {
 	return mux
 }
 
-// Handler returns the complete admin HTTP handler (Basic auth + Content-Type guard + API + UI),
+// Handler returns the complete admin HTTP handler (OIDC / Basic auth + Content-Type guard + API + UI),
 // also mounting the profile-authenticated web player (/watch and /api/client/v1/*) so the "Guarda"
 // link works seamlessly even when the admin is reached through a reverse proxy (e.g. Tailscale Serve).
 func Handler(opt Options) http.Handler {
 	mux := NewAPI(opt)
 	RegisterUI(mux, opt)
-	protected := withMiddleware(mux, opt.User, opt.Password)
+
+	var oa *oidcAuth
+	if opt.OIDC != nil {
+		var st *store.Store
+		if opt.C != nil {
+			st = opt.C.Store
+		}
+		lg := opt.Logger
+		if lg == nil && opt.C != nil && opt.C.Logger != nil {
+			lg = opt.C.Logger.With("component", "admin")
+		}
+		oa = newOIDCAuth(*opt.OIDC, st, lg)
+		oa.registerRoutes(mux)
+	}
+	basicEnabled := oa == nil || !opt.DisableBasic
+	protected := withMiddleware(mux, opt.User, opt.Password, basicEnabled, oa)
 	if opt.C == nil || opt.C.Player == nil {
 		return protected
 	}
@@ -159,7 +177,7 @@ func newAPI(opt Options) *api {
 	}
 }
 
-func withMiddleware(next http.Handler, user, password string) http.Handler {
+func withMiddleware(next http.Handler, user, password string, basicEnabled bool, oa *oidcAuth) http.Handler {
 	wantUser := sha256.Sum256([]byte(user))
 	wantPass := sha256.Sum256([]byte(password))
 
@@ -169,9 +187,48 @@ func withMiddleware(next http.Handler, user, password string) http.Handler {
 			return
 		}
 
-		if !checkBasicAuth(r, wantUser, wantPass) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="iptv-proxy"`)
-			writeError(w, http.StatusUnauthorized, "unauthorized")
+		if oa != nil && oa.isAuthRoute(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		authenticated := false
+		if oa != nil {
+			if username, ok := oa.lookupSession(w, r); ok {
+				r = r.WithContext(withOIDCUser(r.Context(), username))
+				authenticated = true
+			}
+		}
+		if !authenticated && basicEnabled && checkBasicAuth(r, wantUser, wantPass) {
+			authenticated = true
+		}
+
+		if !authenticated {
+			if oa == nil {
+				w.Header().Set("WWW-Authenticate", `Basic realm="iptv-proxy"`)
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+				if basicEnabled {
+					w.Header().Set("WWW-Authenticate", `Basic realm="iptv-proxy"`)
+				}
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			if r.Header.Get("HX-Request") != "" {
+				w.Header().Set("HX-Redirect", "/auth/login")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			target := "/auth/login"
+			if r.Method == http.MethodGet && r.URL.Path != "/" && !strings.HasPrefix(r.URL.Path, "/ui/") && !strings.HasPrefix(r.URL.Path, "/static/") {
+				nextPath := r.URL.RequestURI()
+				if sanitizeReturnTo(nextPath) != "/" {
+					target = "/auth/login?next=" + url.QueryEscape(nextPath)
+				}
+			}
+			http.Redirect(w, r, target, http.StatusFound)
 			return
 		}
 

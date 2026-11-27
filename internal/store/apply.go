@@ -540,3 +540,28 @@ func (h *hasher) sum() int64 {
 	_, _ = f.Write(h.buf)
 	return int64(f.Sum64()) //nolint:gosec // bit pattern reinterpretation is intended
 }
+
+// ActiveCounts returns how many streams per kind (live, movie) and series list id currently has
+// (removed_at IS NULL). Kinds with no element are absent from the map.
+func (s *Store) ActiveCounts(ctx context.Context, id catalog.ListID) (map[catalog.Kind]int, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT kind, COUNT(*) FROM streams WHERE list_id = ? AND removed_at IS NULL GROUP BY kind
+		UNION ALL
+		SELECT 'series', COUNT(*) FROM series WHERE list_id = ? AND removed_at IS NULL`, id, id)
+	if err != nil {
+		return nil, fmt.Errorf("store: active counts: %w", err)
+	}
+	defer rows.Close()
+	out := map[catalog.Kind]int{}
+	for rows.Next() {
+		var k string
+		var n int
+		if err := rows.Scan(&k, &n); err != nil {
+			return nil, fmt.Errorf("store: active counts: %w", err)
+		}
+		if n > 0 {
+			out[catalog.Kind(k)] = n
+		}
+	}
+	return out, rows.Err()
+}

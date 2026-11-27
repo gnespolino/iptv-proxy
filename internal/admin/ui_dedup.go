@@ -114,12 +114,8 @@ func (u *uiHandler) handleDedupPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u.render(w, "dedup_page", dedupPageData{
-		pageMeta: pageMeta{
-			Title:   "Deduplica canali",
-			Nav:     "dedup",
-			Version: u.version,
-		},
-		Panel: panel,
+		pageMeta: u.newPageMeta(r.Context(), "Deduplica canali", "dedup"),
+		Panel:    panel,
 	})
 }
 

@@ -38,6 +38,14 @@
     <div id="tally" class="tally" hx-get="/ui/tally" hx-trigger="load, every 5s" hx-swap="outerHTML" aria-live="polite">
       <span class="tally-light"></span><span class="tally-text">…</span>
     </div>
+    {{if .OIDCUser}}
+    <div class="header-user">
+      <span class="header-user-name">{{.OIDCUser}}</span>
+      <form method="post" action="/auth/logout" class="header-logout-form">
+        <button type="submit" class="btn btn-sm">Esci</button>
+      </form>
+    </div>
+    {{end}}
   </div>
 </header>
 <main class="container">

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"fmt"
 	"html/template"
@@ -52,10 +53,23 @@ type pageMeta struct {
 	Nav       string
 	Version   string
 	PlayerURL string
+	OIDCUser  string
 	StartedAt time.Time
 	Uptime    time.Duration
 	Flash     string
 	FlashKind string
+}
+
+func (u *uiHandler) newPageMeta(ctx context.Context, title, nav string) pageMeta {
+	return pageMeta{
+		Title:     title,
+		Nav:       nav,
+		Version:   u.version,
+		PlayerURL: u.playerURL,
+		OIDCUser:  oidcUserFromContext(ctx),
+		StartedAt: u.startedAt,
+		Uptime:    time.Since(u.startedAt),
+	}
 }
 
 type flashData struct {

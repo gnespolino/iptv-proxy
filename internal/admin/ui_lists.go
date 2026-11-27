@@ -29,13 +29,8 @@ func (u *uiHandler) handleListsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u.render(w, "lists_page", listsPageData{
-		pageMeta: pageMeta{
-			Title:     "Liste",
-			Nav:       "lists",
-			Version:   u.version,
-			PlayerURL: u.playerURL,
-		},
-		Panel: panel,
+		pageMeta: u.newPageMeta(r.Context(), "Liste", "lists"),
+		Panel:    panel,
 	})
 }
 

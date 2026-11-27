@@ -304,7 +304,7 @@ func (u *uiHandler) buildProfileCategories(r *http.Request, id int64) (profileCa
 	names := listNameMap(lists)
 	counts, _ := u.c.Store.CategoryCounts(ctx, prof.ListIDs)
 	d := profileCategoriesData{
-		pageMeta:     pageMeta{Title: "Categorie di " + prof.Name, Nav: "profiles", Version: u.version, PlayerURL: u.playerURL},
+		pageMeta:     u.newPageMeta(ctx, "Categorie di "+prof.Name, "profiles"),
 		Profile:      prof,
 		Mode:         pc.Mode,
 		ShowListName: len(prof.ListIDs) > 1,

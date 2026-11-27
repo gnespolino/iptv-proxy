@@ -65,15 +65,8 @@ func (u *uiHandler) handleDashboardPage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	u.render(w, "dashboard_page", dashboardPageData{
-		pageMeta: pageMeta{
-			Title:     "In onda",
-			Nav:       "dashboard",
-			Version:   u.version,
-			PlayerURL: u.playerURL,
-			StartedAt: u.startedAt,
-			Uptime:    time.Since(u.startedAt),
-		},
-		Panel: panel,
+		pageMeta: u.newPageMeta(r.Context(), "In onda", "dashboard"),
+		Panel:    panel,
 	})
 }
 

@@ -369,6 +369,13 @@ func (s *Syncer) syncListLocked(ctx context.Context, l catalog.List) error {
 		}
 	}
 
+	// Guard: a kind that the store has but the snapshot lacks entirely is almost always a provider
+	// glitch (an empty JSON array), not a real removal. Refuse the snapshot and retry later instead of
+	// wiping every channel the TVs show.
+	if err := s.checkSnapshotNotEmptied(ctx, l, snap); err != nil {
+		return s.handleFailure(ctx, l, err)
+	}
+
 	// Step 3: ApplySnapshot & MarkListSynced.
 	stats, err := s.opt.Store.ApplySnapshot(ctx, l.ID, snap)
 	if err != nil {
@@ -404,6 +411,29 @@ func (s *Syncer) syncListLocked(ctx context.Context, l catalog.List) error {
 		slog.Int("restored", stats.Restored),
 		slog.Duration("duration", stats.Duration),
 	)
+	return nil
+}
+
+// ErrSnapshotEmptied is returned when a snapshot has no element of a kind the list currently has.
+var ErrSnapshotEmptied = errors.New("catalogsync: upstream returned no elements of a kind the list has; snapshot ignored")
+
+// minGuardedCount is the smallest current count for which an emptied kind is treated as a glitch.
+const minGuardedCount = 10
+
+func (s *Syncer) checkSnapshotNotEmptied(ctx context.Context, l catalog.List, snap catalog.Snapshot) error {
+	cur, err := s.opt.Store.ActiveCounts(ctx, l.ID)
+	if err != nil {
+		return err
+	}
+	got := map[catalog.Kind]int{catalog.KindSeries: len(snap.Series)}
+	for _, st := range snap.Streams {
+		got[st.Kind]++
+	}
+	for _, k := range []catalog.Kind{catalog.KindLive, catalog.KindMovie, catalog.KindSeries} {
+		if cur[k] >= minGuardedCount && got[k] == 0 {
+			return fmt.Errorf("%w (%s: %d now, 0 upstream)", ErrSnapshotEmptied, k, cur[k])
+		}
+	}
 	return nil
 }
 

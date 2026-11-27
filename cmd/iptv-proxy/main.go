@@ -40,14 +40,28 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer, _ io
 	if cfg.BootstrapListURL != "" {
 		attrs = append(attrs, "bootstrap_list_url", redact.URL(cfg.BootstrapListURL))
 	}
+	var oidcCfg *admin.OIDCConfig
+	if cfg.OIDCEnabled() {
+		oidcCfg = &admin.OIDCConfig{
+			Issuer:       cfg.OIDCIssuer,
+			ClientID:     cfg.OIDCClientID,
+			ClientSecret: cfg.OIDCClientSecret,
+			RedirectURL:  cfg.OIDCRedirectURL,
+			AllowedUsers: cfg.OIDCAllowedUsers,
+			RequiredRole: cfg.OIDCRequiredRole,
+		}
+		attrs = append(attrs, "oidc_issuer", cfg.OIDCIssuer, "oidc_client_id", cfg.OIDCClientID, "admin_basic_auth", cfg.AdminBasicAuth)
+	}
 	logger.Info("starting iptv-proxy", attrs...)
 	return app.Run(ctx, cfg, logger, func(c *app.Components) http.Handler {
 		return admin.Handler(admin.Options{
-			C:        c,
-			User:     cfg.AdminUser,
-			Password: cfg.AdminPassword,
-			Version:  version,
-			Logger:   logger.With("component", "admin"),
+			C:            c,
+			User:         cfg.AdminUser,
+			Password:     cfg.AdminPassword,
+			Version:      version,
+			Logger:       logger.With("component", "admin"),
+			OIDC:         oidcCfg,
+			DisableBasic: !cfg.AdminBasicAuth,
 		})
 	})
 }

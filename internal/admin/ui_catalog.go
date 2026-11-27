@@ -197,12 +197,7 @@ func (u *uiHandler) handleCatalogPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := catalogPageData{
-		pageMeta: pageMeta{
-			Title:     "Catalogo",
-			Nav:       "catalog",
-			Version:   u.version,
-			PlayerURL: u.playerURL,
-		},
+		pageMeta:      u.newPageMeta(ctx, "Catalogo", "catalog"),
 		Lists:         lists,
 		ListID:        listID,
 		Kind:          kind,
