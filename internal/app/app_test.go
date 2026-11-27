@@ -804,3 +804,64 @@ func TestPlainM3UEndToEndAndEPG(t *testing.T) {
 		t.Fatalf("movie Range bytes mismatch")
 	}
 }
+
+func TestStreamListenerCoexistenceXtreamAndPlayer(t *testing.T) {
+	e := newEnv(t, fake.Options{MaxConns: 1})
+
+	// Xtream routes still work: player_api.php, get.php, and /{u}/{p}/{id}.ts.
+	acc := decode[map[string]item](t, e.api("salotto", "s1", ""))
+	if acc["user_info"].s("auth") != "1" {
+		t.Fatalf("player_api.php auth = %v, want 1", acc["user_info"]["auth"])
+	}
+	m3u := string(e.get("/get.php?username=salotto&password=s1"))
+	if !strings.Contains(m3u, "#EXTM3U") {
+		t.Fatalf("get.php did not return M3U")
+	}
+	lives := decode[[]item](t, e.api("salotto", "s1", "get_live_streams"))
+	if len(lives) == 0 {
+		t.Fatal("expected live streams")
+	}
+	tsResp, tsBytes := e.readSome("/salotto/s1/"+lives[0].s("stream_id")+".ts", 188, nil)
+	if tsResp.StatusCode != http.StatusOK || len(tsBytes) != 188 || tsBytes[0] != 0x47 {
+		t.Fatalf("short live route = %d len=%d", tsResp.StatusCode, len(tsBytes))
+	}
+
+	// Player web UI and static assets work on the same :8095 listener (even 3-segment /watch/assets/app.js).
+	watchHTML := string(e.get("/watch"))
+	if !strings.Contains(watchHTML, "/watch/assets/app.js") {
+		t.Fatalf("GET /watch missing app.js reference")
+	}
+	appJS := string(e.get("/watch/assets/app.js"))
+	if !strings.Contains(appJS, "/api/client/v1/login") {
+		t.Fatalf("GET /watch/assets/app.js unexpected content")
+	}
+
+	// Client API login + /me work on the same listener.
+	loginBody := strings.NewReader(`{"username":"salotto","password":"s1"}`)
+	resp, err := e.cl.Post(e.srv.URL+"/api/client/v1/login", "application/json", loginBody)
+	if err != nil {
+		t.Fatalf("POST /api/client/v1/login: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/client/v1/login = %d: %s", resp.StatusCode, raw)
+	}
+	loginRes := decode[map[string]any](t, raw)
+	tok, _ := loginRes["token"].(string)
+	if tok == "" {
+		t.Fatalf("missing token in login response: %s", raw)
+	}
+
+	meReq, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/api/client/v1/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+tok)
+	meResp, err := e.cl.Do(meReq)
+	if err != nil {
+		t.Fatalf("GET /api/client/v1/me: %v", err)
+	}
+	meRaw, _ := io.ReadAll(meResp.Body)
+	_ = meResp.Body.Close()
+	if meResp.StatusCode != http.StatusOK || !strings.Contains(string(meRaw), `"Salotto"`) {
+		t.Fatalf("GET /api/client/v1/me = %d: %s", meResp.StatusCode, meRaw)
+	}
+}

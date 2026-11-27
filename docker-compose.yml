@@ -1,0 +1,24 @@
+# Quickstart Compose for iptv-proxy using the pre-built GHCR image.
+# Copy .env.example to .env, set IPTVP_ADMIN_PASSWORD, create ./data (owned by 1000:1000),
+# then run: docker compose up -d
+services:
+  iptv-proxy:
+    image: ghcr.io/gnespolino/iptv-proxy:latest
+    container_name: iptv-proxy
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TZ: ${TZ:-Europe/Rome}
+      IPTVP_DATA_DIR: /data
+      IPTVP_STREAM_ADDR: ":8095"
+      IPTVP_ADMIN_ADDR: ":8096"
+    ports:
+      # Xtream API and media streams for TVs / IPTV apps
+      - "8095:8095"
+      # Admin UI bound to localhost only; expose via a reverse proxy / VPN (or use "8096:8096" on a trusted LAN)
+      - "127.0.0.1:8096:8096"
+    volumes:
+      # SQLite database, EPG cache, and VOD cache (ensure host dir is writable by UID/GID 1000:1000)
+      - ./data:/data

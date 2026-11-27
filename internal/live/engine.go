@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,9 +17,17 @@ import (
 	"github.com/gnespolino/iptv-proxy/internal/slots"
 )
 
+const defaultSourceCooldown = 5 * time.Minute
+
 // Opener opens the upstream live stream of a channel (following redirects). The caller closes the body.
 type Opener interface {
 	Open(ctx context.Context, s catalog.Stream) (io.ReadCloser, error)
+}
+
+// SourceResolver returns the ordered failover candidates for primary (always starting or containing primary).
+// capable4K reports whether the requesting client can decode/display 4K/HEVC when global prefer_4k is enabled.
+type SourceResolver interface {
+	Sources(ctx context.Context, primary catalog.Stream, capable4K bool) []catalog.Stream
 }
 
 // ClientInfo identifies who is watching.
@@ -26,16 +35,41 @@ type ClientInfo struct {
 	ProfileID int64
 	Name      string // profile name, e.g. "Salotto"
 	Addr      string // remote IP
+	Capable4K *bool  // nil = default true (TV clients); false = avoid 4K when alternatives exist
 }
 
 // Key identifies "the same client" for the channel-switch rule.
 func (c ClientInfo) Key() string { return strconv.FormatInt(c.ProfileID, 10) + "@" + c.Addr }
+
+func (c ClientInfo) isCapable4K() bool { return c.Capable4K == nil || *c.Capable4K }
 
 func (c ClientInfo) label() string {
 	if c.Addr == "" {
 		return c.Name
 	}
 	return fmt.Sprintf("%s (%s)", c.Name, c.Addr)
+}
+
+// ParseCapable4K extracts an explicit 4K capability hint from the capable_4k query
+// parameter or the X-IPTVP-Capable-4K header. Returns nil when neither is set.
+func ParseCapable4K(r *http.Request) *bool {
+	if r == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(r.URL.Query().Get("capable_4k"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.Header.Get("X-IPTVP-Capable-4K"))
+	}
+	switch strings.ToLower(raw) {
+	case "1", "true":
+		v := true
+		return &v
+	case "0", "false":
+		v := false
+		return &v
+	default:
+		return nil
+	}
 }
 
 // Observer receives session statistics. Calls must be quick and must not block.
@@ -45,6 +79,12 @@ type Observer interface {
 	Reconnect(streamID int64, reason string)
 	SubscriberOverrun(streamID int64)
 	SessionEnded(streamID int64, reason string)
+}
+
+// FailoverObserver is an optional extension of Observer notified when a live session
+// switches from one source stream to another.
+type FailoverObserver interface {
+	Failover(sessionStreamID, fromStreamID, toStreamID int64, reason string)
 }
 
 type nopObserver struct{}
@@ -57,23 +97,28 @@ func (nopObserver) SessionEnded(int64, string)          {}
 
 // Options configures the engine. Zero durations get the defaults documented on each field.
 type Options struct {
-	Arbiter      *slots.Arbiter
-	Opener       Opener
-	DelayFunc    func(streamID int64) time.Duration // nil = always DefaultDelay
-	DefaultDelay time.Duration                      // config.LiveDelay (default 10s)
-	Buffer       time.Duration                      // config.LiveBuffer (default 60s)
-	Linger       time.Duration                      // config.LiveLinger (default 15s)
-	StallTimeout time.Duration                      // default 8s
-	MaxOutage    time.Duration                      // default 60s
-	Observer     Observer                           // nil = none
-	Logger       *slog.Logger
+	Arbiter        *slots.Arbiter
+	Opener         Opener
+	Resolver       SourceResolver                     // nil = only primary stream
+	DelayFunc      func(streamID int64) time.Duration // nil = always DefaultDelay
+	DefaultDelay   time.Duration                      // config.LiveDelay (default 10s)
+	Buffer         time.Duration                      // config.LiveBuffer (default 60s)
+	Linger         time.Duration                      // config.LiveLinger (default 15s)
+	StallTimeout   time.Duration                      // default 8s
+	MaxOutage      time.Duration                      // default 60s
+	SourceCooldown time.Duration                      // default 5m; negative disables cooldown
+	Now            func() time.Time                   // nil = time.Now
+	Observer       Observer                           // nil = none
+	Logger         *slog.Logger
 }
 
 // Engine shares one upstream connection per channel among its subscribers.
 type Engine struct {
 	opt    Options
 	obs    Observer
+	fobs   FailoverObserver
 	log    *slog.Logger
+	now    func() time.Time
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -81,6 +126,9 @@ type Engine struct {
 	mu       sync.Mutex
 	closed   bool
 	sessions map[int64]*session
+
+	cooldownMu sync.Mutex
+	cooldown   map[int64]time.Time
 }
 
 // ErrClosed is returned by Subscribe after Close.
@@ -103,9 +151,29 @@ func New(opt Options) *Engine {
 	if opt.MaxOutage <= 0 {
 		opt.MaxOutage = 60 * time.Second
 	}
-	e := &Engine{opt: opt, obs: opt.Observer, log: opt.Logger, sessions: make(map[int64]*session)}
+	switch {
+	case opt.SourceCooldown == 0:
+		opt.SourceCooldown = defaultSourceCooldown
+	case opt.SourceCooldown < 0:
+		opt.SourceCooldown = 0
+	}
+	nowFn := opt.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	e := &Engine{
+		opt:      opt,
+		obs:      opt.Observer,
+		log:      opt.Logger,
+		now:      nowFn,
+		sessions: make(map[int64]*session),
+		cooldown: make(map[int64]time.Time),
+	}
 	if e.obs == nil {
 		e.obs = nopObserver{}
+	}
+	if fo, ok := e.obs.(FailoverObserver); ok {
+		e.fobs = fo
 	}
 	if e.log == nil {
 		e.log = slog.New(slog.DiscardHandler)
@@ -142,6 +210,69 @@ func (e *Engine) delay(id int64) time.Duration {
 
 func liveKey(id int64) string { return "live:" + strconv.FormatInt(id, 10) }
 
+func (e *Engine) markCooldown(streamID int64) {
+	if e.opt.SourceCooldown <= 0 || streamID == 0 {
+		return
+	}
+	until := e.now().Add(e.opt.SourceCooldown)
+	e.cooldownMu.Lock()
+	e.cooldown[streamID] = until
+	e.cooldownMu.Unlock()
+}
+
+func (e *Engine) candidates(ctx context.Context, primary catalog.Stream, capable4K bool) []catalog.Stream {
+	var raw []catalog.Stream
+	if e.opt.Resolver != nil {
+		raw = e.opt.Resolver.Sources(ctx, primary, capable4K)
+	}
+	if len(raw) == 0 {
+		raw = []catalog.Stream{primary}
+	} else {
+		hasPrimary := false
+		deduped := make([]catalog.Stream, 0, len(raw)+1)
+		seen := make(map[int64]bool, len(raw)+1)
+		for _, s := range raw {
+			if seen[s.ID] {
+				continue
+			}
+			seen[s.ID] = true
+			if s.ID == primary.ID {
+				hasPrimary = true
+			}
+			deduped = append(deduped, s)
+		}
+		if !hasPrimary {
+			deduped = append(deduped, primary)
+		}
+		raw = deduped
+	}
+	if len(raw) <= 1 || e.opt.SourceCooldown <= 0 {
+		return raw
+	}
+
+	now := e.now()
+	e.cooldownMu.Lock()
+	var healthy, cooled []catalog.Stream
+	for _, s := range raw {
+		until, ok := e.cooldown[s.ID]
+		if ok && !now.Before(until) {
+			delete(e.cooldown, s.ID)
+			ok = false
+		}
+		if ok {
+			cooled = append(cooled, s)
+		} else {
+			healthy = append(healthy, s)
+		}
+	}
+	e.cooldownMu.Unlock()
+
+	if len(cooled) == 0 || len(healthy) == 0 {
+		return raw
+	}
+	return slices.Concat(healthy, cooled)
+}
+
 // Subscribe joins the channel's session, creating it if needed.
 // It returns *slots.BusyError when no upstream connection is available.
 func (e *Engine) Subscribe(ctx context.Context, st catalog.Stream, c ClientInfo) (*Subscription, error) {
@@ -152,7 +283,7 @@ func (e *Engine) Subscribe(ctx context.Context, st catalog.Stream, c ClientInfo)
 	}
 	s, exists := e.sessions[st.ID]
 	if !exists {
-		s = newSession(e, st)
+		s = newSession(e, st, c)
 		e.sessions[st.ID] = s
 	}
 	sub := s.addSub(c, e.delay(st.ID))
@@ -172,19 +303,61 @@ func (e *Engine) Subscribe(ctx context.Context, st catalog.Stream, c ClientInfo)
 		return sub, nil
 	}
 
-	lease, err := e.opt.Arbiter.Acquire(ctx, slots.Request{
-		ListID: st.ListID,
-		Holder: slots.Holder{Purpose: "live", Key: liveKey(st.ID), Client: c.label(), Priority: slots.Interactive},
-		Evict:  func(h slots.Holder) bool { return e.Evictable(h, c) },
-	})
-	if err != nil {
+	cands := e.candidates(ctx, st, s.capable4K)
+	triedLists := make(map[catalog.ListID]bool, len(cands))
+	var firstBusyErr error
+	var acquiredLease slots.Lease
+	var chosen catalog.Stream
+
+	for _, cand := range cands {
+		if triedLists[cand.ListID] {
+			continue
+		}
+		triedLists[cand.ListID] = true
+
+		lease, err := e.opt.Arbiter.Acquire(ctx, slots.Request{
+			ListID: cand.ListID,
+			Holder: slots.Holder{Purpose: "live", Key: liveKey(st.ID), Client: c.label(), Priority: slots.Interactive},
+			Evict:  func(h slots.Holder) bool { return e.Evictable(h, c) },
+		})
+		if err == nil {
+			acquiredLease = lease
+			chosen = cand
+			break
+		}
+		if errors.Is(err, slots.ErrBusy) {
+			if firstBusyErr == nil {
+				firstBusyErr = err
+			}
+			continue
+		}
 		s.startErr = err
 		e.detach(s)
 		close(s.started)
 		s.cancel()
 		return nil, err
 	}
-	s.lease = lease
+
+	if acquiredLease == nil {
+		if firstBusyErr == nil {
+			firstBusyErr = &slots.BusyError{ListID: st.ListID}
+		}
+		s.startErr = firstBusyErr
+		e.detach(s)
+		close(s.started)
+		s.cancel()
+		return nil, firstBusyErr
+	}
+
+	s.attachLease(acquiredLease, chosen.ListID)
+	s.mu.Lock()
+	s.active = chosen
+	s.running = true
+	if len(s.subs) == 0 && !s.stopping && !s.ended {
+		s.startLinger()
+	}
+	s.mu.Unlock()
+
 	e.wg.Add(1)
 	go s.run()
 	close(s.started)
@@ -227,15 +400,14 @@ func (e *Engine) ReleaseFor(c ClientInfo, list catalog.ListID) int {
 	e.mu.Lock()
 	var victims []*session
 	for _, s := range e.sessions {
-		if s.stream.ListID != list {
-			continue
-		}
 		s.mu.Lock()
-		own := s.lease != nil
-		for sub := range s.subs {
-			if sub.client.Key() != c.Key() {
-				own = false
-				break
+		own := s.hasLease && s.leaseList == list
+		if own {
+			for sub := range s.subs {
+				if sub.client.Key() != c.Key() {
+					own = false
+					break
+				}
 			}
 		}
 		s.mu.Unlock()
@@ -284,14 +456,25 @@ func (e *Engine) stopIfIdle(s *session) bool {
 
 // SessionInfo describes a live session for the admin panel.
 type SessionInfo struct {
-	StreamID      int64
-	Name          string
-	ListID        catalog.ListID
-	Since         time.Time
-	Subscribers   []ClientInfo
-	BufferedAhead time.Duration // head minus the position of the furthest-behind subscriber
-	Reconnects    int
-	State         string // "starting", "streaming", "reconnecting", "lingering"
+	StreamID         int64
+	Name             string
+	ListID           catalog.ListID
+	ActiveStreamID   int64
+	ActiveStreamName string
+	ActiveListID     catalog.ListID
+	Since            time.Time
+	Subscribers      []ClientInfo
+	BufferedAhead    time.Duration // head minus the position of the furthest-behind subscriber
+	Reconnects       int
+	Failovers        int
+	State            string // "starting", "streaming", "reconnecting", "lingering"
+}
+
+func streamDisplayName(st catalog.Stream) string {
+	if st.CustomName != "" {
+		return st.CustomName
+	}
+	return st.Name
 }
 
 // Sessions returns a snapshot of the active sessions.
@@ -305,8 +488,18 @@ func (e *Engine) Sessions() []SessionInfo {
 	out := make([]SessionInfo, 0, len(all))
 	for _, s := range all {
 		s.mu.Lock()
-		info := SessionInfo{StreamID: s.stream.ID, Name: s.stream.Name, ListID: s.stream.ListID, Since: s.since,
-			Reconnects: s.reconnects, State: s.state}
+		info := SessionInfo{
+			StreamID:         s.stream.ID,
+			Name:             streamDisplayName(s.stream),
+			ListID:           s.stream.ListID,
+			ActiveStreamID:   s.active.ID,
+			ActiveStreamName: streamDisplayName(s.active),
+			ActiveListID:     s.active.ListID,
+			Since:            s.since,
+			Reconnects:       s.reconnects,
+			Failovers:        s.failovers,
+			State:            s.state,
+		}
 		head := s.ring.head()
 		for sub := range s.subs {
 			info.Subscribers = append(info.Subscribers, sub.client)
@@ -339,7 +532,7 @@ type Subscription struct {
 
 // addSub registers a subscriber. Requires e.mu (and takes s.mu).
 func (s *session) addSub(c ClientInfo, delay time.Duration) *Subscription {
-	sub := &Subscription{s: s, client: c, delay: delay, created: time.Now()}
+	sub := &Subscription{s: s, client: c, delay: delay, created: s.e.now()}
 	s.mu.Lock()
 	s.subs[sub] = struct{}{}
 	if s.linger != nil {
@@ -360,7 +553,7 @@ func (sub *Subscription) Close() {
 		s.mu.Lock()
 		sub.closed = true
 		delete(s.subs, sub)
-		if len(s.subs) == 0 && !s.stopping && !s.ended && s.lease != nil {
+		if len(s.subs) == 0 && !s.stopping && !s.ended && s.running {
 			s.startLinger()
 		}
 		s.wake()
@@ -413,7 +606,7 @@ func (sub *Subscription) next(ctx context.Context) ([][]byte, error) {
 			if !s.ring.empty() {
 				head := s.ring.head()
 				target := max(head-sub.delay, s.ring.oldest())
-				if head-target >= sub.delay || time.Since(sub.created) >= sub.delay+startExtraWait || s.ended {
+				if head-target >= sub.delay || s.e.now().Sub(sub.created) >= sub.delay+startExtraWait || s.ended {
 					sub.cur = s.ring.startAt(target, alignWindow)
 					sub.pending = s.psi()
 					sub.started = true
@@ -424,7 +617,7 @@ func (sub *Subscription) next(ctx context.Context) ([][]byte, error) {
 					s.mu.Unlock()
 					return nil, io.EOF
 				}
-				left := sub.delay + startExtraWait - time.Since(sub.created)
+				left := sub.delay + startExtraWait - s.e.now().Sub(sub.created)
 				timeout = time.After(max(left, 10*time.Millisecond))
 			}
 		}
@@ -433,7 +626,7 @@ func (sub *Subscription) next(ctx context.Context) ([][]byte, error) {
 				// Too slow: the ring moved past us. Restart from the oldest data.
 				sub.cur = s.ring.startAt(s.ring.oldest(), alignWindow)
 				sub.pending = s.psi()
-				s.e.obs.SubscriberOverrun(s.stream.ID)
+				s.e.obs.SubscriberOverrun(s.active.ID)
 			}
 			if chunks := sub.collect(); len(chunks) > 0 {
 				s.mu.Unlock()

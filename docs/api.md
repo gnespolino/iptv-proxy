@@ -57,6 +57,14 @@ AUTH="admin:changeme"
 | `DELETE /api/v1/vod/{key}` | Elimina una voce VOD dalla cache (`409` se in uso) |
 | `GET /api/v1/epg` | Stato dell'aggiornamento EPG per lista |
 | `GET /api/v1/health` | Classifica salute dei canali live (`?days=7`, max `90`) con punteggio (`ok`, `instabile`, `pessimo`) |
+| `GET /api/v1/dedup/settings` | Impostazioni globali deduplica canali live (`enabled`, `merge_qualities`, `prefer_4k`) |
+| `PUT /api/v1/dedup/settings` | Aggiorna le impostazioni di deduplica (se `merge_qualities=false`, forza `prefer_4k=false` e ricalcola) |
+| `GET /api/v1/dedup/groups` | Gruppi di canali live deduplicati (`?q=&limit=&offset=`) |
+| `POST /api/v1/dedup/rebuild` | Ricalcola subito i gruppi automatici cross-lista |
+| `PUT /api/v1/dedup/groups/{id}/order` | Imposta l'ordine manuale di failover (`{"stream_ids":[...]}`) e aggiorna `primary_stream_id` |
+| `DELETE /api/v1/dedup/groups/{id}/members/{stream_id}` | Separa una sorgente dal gruppo e la inserisce in `dedup_exclusions` |
+| `POST /api/v1/dedup/groups/merge` | Crea o aggiorna un gruppo manuale (`{"primary_stream_id":10,"stream_ids":[10,20]}`) |
+| `DELETE /api/v1/dedup/exclusions/{stream_id}` | Rimuove l'esclusione manuale di uno stream dal raggruppamento automatico |
 
 ---
 
@@ -215,4 +223,41 @@ curl -u "$AUTH" -X DELETE "$BASE/api/v1/vod/m:50" \
 
 ```bash
 curl -u "$AUTH" "$BASE/api/v1/epg"
+```
+
+### Deduplica canali live e failover
+
+```bash
+# Legge le impostazioni di deduplica
+curl -u "$AUTH" "$BASE/api/v1/dedup/settings"
+
+# Attiva la deduplica raggruppando qualità diverse e preferendo 4K sui client compatibili
+curl -u "$AUTH" -X PUT "$BASE/api/v1/dedup/settings" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true, "merge_qualities": true, "prefer_4k": true}'
+
+# Elenco gruppi deduplicati filtrato per testo
+curl -u "$AUTH" "$BASE/api/v1/dedup/groups?q=sky%20sport&limit=50&offset=0"
+
+# Forza il ricalcolo dei gruppi automatici
+curl -u "$AUTH" -X POST "$BASE/api/v1/dedup/rebuild" \
+  -H "Content-Type: application/json"
+
+# Riordina manualmente le sorgenti di un gruppo (il primo elemento diventa il primario)
+curl -u "$AUTH" -X PUT "$BASE/api/v1/dedup/groups/1/order" \
+  -H "Content-Type: application/json" \
+  -d '{"stream_ids": [102, 101, 205]}'
+
+# Separa una sorgente da un gruppo ed escludila dal raggruppamento automatico
+curl -u "$AUTH" -X DELETE "$BASE/api/v1/dedup/groups/1/members/205" \
+  -H "Content-Type: application/json"
+
+# Rimuove l'esclusione manuale di uno stream
+curl -u "$AUTH" -X DELETE "$BASE/api/v1/dedup/exclusions/205" \
+  -H "Content-Type: application/json"
+
+# Unisce manualmente due o più stream live in un gruppo dedicato
+curl -u "$AUTH" -X POST "$BASE/api/v1/dedup/groups/merge" \
+  -H "Content-Type: application/json" \
+  -d '{"primary_stream_id": 101, "stream_ids": [101, 205]}'
 ```

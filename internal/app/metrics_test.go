@@ -77,6 +77,7 @@ func TestMetricsContainAllRequiredAfterFakeSession(t *testing.T) {
 		"iptvp_live_subscribers",
 		"iptvp_upstream_bytes_total",
 		"iptvp_live_reconnects_total",
+		"iptvp_live_failovers_total",
 		"iptvp_live_zero_seconds_total",
 		"iptvp_slots_capacity",
 		"iptvp_slots_in_use",

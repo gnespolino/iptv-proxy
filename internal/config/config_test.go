@@ -259,6 +259,14 @@ func TestLoad(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "invalid player url",
+			env: map[string]string{
+				"IPTVP_ADMIN_PASSWORD": "secret",
+				"IPTVP_PLAYER_URL":     "ftp://player.invalid/watch",
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -277,5 +285,29 @@ func TestLoad(t *testing.T) {
 				t.Fatalf("Load() mismatch:\n got: %+v\nwant: %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadPlayerURL(t *testing.T) {
+	cfg, err := Load(mapGetenv(map[string]string{
+		"IPTVP_ADMIN_PASSWORD": "secret",
+		"IPTVP_PLAYER_URL":     "https://tv.example.invalid/watch/",
+	}))
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.PlayerURL != "https://tv.example.invalid/watch" {
+		t.Fatalf("PlayerURL = %q, want trimmed URL", cfg.PlayerURL)
+	}
+
+	cfg, err = Load(mapGetenv(map[string]string{
+		"IPTVP_ADMIN_PASSWORD": "secret",
+		"IPTVP_PLAYER_URL":     "/custom-watch",
+	}))
+	if err != nil {
+		t.Fatalf("Load() unexpected error for relative path: %v", err)
+	}
+	if cfg.PlayerURL != "/custom-watch" {
+		t.Fatalf("PlayerURL = %q, want /custom-watch", cfg.PlayerURL)
 	}
 }

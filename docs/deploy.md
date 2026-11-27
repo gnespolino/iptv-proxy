@@ -24,6 +24,22 @@ Dal computer di sviluppo (l'host ssh si sceglie con `IPTVP_DEPLOY_HOST`, default
 IPTVP_DEPLOY_HOST=<host ssh del server> just deploy
 ```
 
+### Alternativa con immagine precompilata (GHCR)
+
+Se non vuoi compilare e trasferire l'immagine dal computer di sviluppo con `just deploy`, puoi usare
+direttamente l'immagine multi-arch (`linux/amd64`, `linux/arm64`) pubblicata su GitHub Container Registry:
+
+- Immagine: `ghcr.io/gnespolino/iptv-proxy:latest` (oppure un tag semver, es. `:0.2.0`).
+- Compose pronto all'uso nella root del repository (`docker-compose.yml`, senza rete `monitoring_monitoring`):
+
+```bash
+mkdir -p data && sudo chown 1000:1000 data
+docker compose pull && docker compose up -d
+```
+
+Sull'homeserver con `deploy/docker-compose.yml` resta invece consigliato `just deploy`, che usa la rete
+esterna `monitoring_monitoring` per Prometheus e `user: "1000:1001"`.
+
 Il pannello ascolta solo su `127.0.0.1:8096`: per raggiungerlo da altri dispositivi conviene esporlo con un reverse
 proxy autenticato o, se usi Tailscale, con:
 

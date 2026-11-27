@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
+	"github.com/gnespolino/iptv-proxy/internal/dedup"
 	"github.com/gnespolino/iptv-proxy/internal/slots"
 	"github.com/gnespolino/iptv-proxy/internal/store"
 )
@@ -60,6 +61,7 @@ func (h *handler) liveStream(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	s = dedup.CanonicalLive(r.Context(), h.d.Store, s, sc.visibleStream)
 	c := h.client(r, sc.p)
 	sub, err := h.d.Live.Subscribe(r.Context(), s, c)
 	if err != nil {
@@ -195,8 +197,18 @@ func (h *handler) writeM3U(w http.ResponseWriter, r *http.Request, user, pass st
 		if err != nil {
 			continue
 		}
+		var (
+			pv        dedup.ProfileView
+			dedupLive bool
+		)
+		if kind == catalog.KindLive {
+			pv, dedupLive, _ = h.liveDedupView(ctx, sc, items)
+		}
 		for _, s := range items {
 			if !sc.allowCat(s.CategoryID) {
+				continue
+			}
+			if dedupLive && pv.Suppressed[s.ID] {
 				continue
 			}
 			name := displayName(s.Name, s.CustomName)

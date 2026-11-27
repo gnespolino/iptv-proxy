@@ -1,0 +1,191 @@
+{{define "dedup_page"}}
+{{template "header" .}}
+<div class="page-head">
+  <div>
+    <h1>Deduplica canali</h1>
+    <p class="muted">Raggruppa in modo conservativo le copie dello stesso canale live tra liste diverse e passa in automatico alla riserva in caso di blocco.</p>
+  </div>
+</div>
+
+<div id="dedup-panel">
+  {{template "dedup_panel" .Panel}}
+</div>
+{{template "footer" .}}
+{{end}}
+
+{{define "dedup_panel"}}
+{{if .Flash}}
+  <div id="flash" hx-swap-oob="innerHTML"><div class="alert alert-{{.FlashKind}}">{{.Flash}}</div></div>
+{{end}}
+
+<section class="card">
+  <div class="card-header">
+    <div>
+      <h2>Impostazioni</h2>
+      <span class="muted">Quando attiva, le TV vedono un solo canale per gruppo con ID stabile.</span>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn"
+        hx-post="/ui/dedup/rebuild"
+        hx-include="#dedup-search-input"
+        hx-target="#dedup-panel"
+        hx-swap="innerHTML">
+        Ricalcola ora
+      </button>
+    </div>
+  </div>
+
+  <form hx-post="/ui/dedup/settings"
+        hx-trigger="change"
+        hx-include="#dedup-search-input"
+        hx-target="#dedup-panel"
+        hx-swap="innerHTML">
+    <div class="field-check">
+      <input type="checkbox" id="dedup-enabled" name="enabled" value="1" {{if .Settings.Enabled}}checked{{end}}>
+      <label for="dedup-enabled">Deduplica automatica canali live</label>
+    </div>
+    <div class="field-check">
+      <input type="checkbox" id="dedup-merge-qualities" name="merge_qualities" value="1" {{if .Settings.MergeQualities}}checked{{end}}>
+      <label for="dedup-merge-qualities">Raggruppa qualità differenti (4K, FHD, HD, SD)</label>
+    </div>
+    <div class="field-check">
+      <input type="checkbox" id="dedup-prefer-4k" name="prefer_4k" value="1" {{if .Settings.Prefer4K}}checked{{end}} {{if not .Settings.MergeQualities}}disabled{{end}}>
+      <label for="dedup-prefer-4k">Preferisci 4K quando possibile</label>
+    </div>
+    <p class="muted" style="margin: 4px 0 0; font-size: 13px;">
+      {{if .Settings.MergeQualities}}
+        Le TV compatibili ricevono la sorgente 4K se disponibile; browser e client non 4K partono da FHD/HD.
+      {{else}}
+        Attiva prima il raggruppamento delle qualità differenti per abilitare la preferenza 4K.
+      {{end}}
+    </p>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>Gruppi creati</h2>
+    <div class="inline-form">
+      <input type="search" id="dedup-search-input" name="q" value="{{.Groups.Query}}"
+        placeholder="Filtra per canale o lista…"
+        aria-label="Filtra gruppi"
+        hx-get="/ui/dedup/groups"
+        hx-trigger="input changed delay:250ms, search"
+        hx-target="#dedup-groups-panel"
+        hx-swap="innerHTML">
+    </div>
+  </div>
+
+  <div id="dedup-groups-panel">
+    {{template "dedup_groups_panel" .Groups}}
+  </div>
+</section>
+{{end}}
+
+{{define "dedup_groups_panel"}}
+{{if .Flash}}
+  <div id="flash" hx-swap-oob="innerHTML"><div class="alert alert-{{.FlashKind}}">{{.Flash}}</div></div>
+{{end}}
+
+<p class="muted" style="margin: 0 0 12px;">
+  {{.TotalGroups}} {{if eq .TotalGroups 1}}gruppo trovato{{else}}gruppi trovati{{end}}
+</p>
+
+{{if .Groups}}
+<div class="grid">
+  {{range .Groups}}
+  {{$g := .Group}}
+  {{$last := lastIdx (len $g.Members)}}
+  <article class="card" id="dedup-group-{{$g.ID}}">
+    <div class="card-header">
+      <div>
+        <h3>{{.PrimaryName}}</h3>
+        <span class="mono muted">{{$g.CanonKey}}</span>
+      </div>
+      <div class="actions">
+        <span class="badge">{{.MemberCount}} sorgenti</span>
+        {{if $g.Manual}}<span class="badge badge-ok">manuale</span>{{else if .HasManualOrder}}<span class="badge">ordine manuale</span>{{end}}
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Sorgente</th>
+            <th>Lista</th>
+            <th>Qualità</th>
+            <th>Azioni</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range $idx, $m := $g.Members}}
+          <tr>
+            <td data-label="#">{{if eq $m.StreamID $g.PrimaryStreamID}}<span class="badge badge-ok" title="ID esposto ai client">primario</span>{{else}}{{$m.Priority}}{{end}}</td>
+            <td data-label="Sorgente">
+              <strong>{{$m.StreamName}}</strong>
+              <span class="mono muted">#{{$m.StreamID}}</span>
+            </td>
+            <td data-label="Lista"><span class="badge">{{$m.ListName}}</span></td>
+            <td data-label="Qualità">
+              {{$ql := qualityLabel $m.Quality}}
+              {{if $ql}}<span class="badge">{{$ql}}</span>{{else}}<span class="muted">—</span>{{end}}
+            </td>
+            <td data-label="Azioni">
+              <div class="actions">
+                <button type="button" class="btn-play btn" data-play="live" data-id="{{$m.StreamID}}" data-name="{{$m.StreamName}}" title="Anteprima" aria-label="Anteprima {{$m.StreamName}}">
+                  <svg class="icon"><use href="#i-play"/></svg>
+                </button>
+                <button type="button" class="btn btn-sm"
+                  {{if eq $idx 0}}disabled{{end}}
+                  hx-post="/ui/dedup/groups/{{$g.ID}}/move"
+                  hx-vals='{"stream_id": "{{$m.StreamID}}", "dir": "up"}'
+                  hx-include="#dedup-search-input"
+                  hx-target="#dedup-groups-panel"
+                  hx-swap="innerHTML"
+                  title="Sposta su">
+                  Su
+                </button>
+                <button type="button" class="btn btn-sm"
+                  {{if eq $idx $last}}disabled{{end}}
+                  hx-post="/ui/dedup/groups/{{$g.ID}}/move"
+                  hx-vals='{"stream_id": "{{$m.StreamID}}", "dir": "down"}'
+                  hx-include="#dedup-search-input"
+                  hx-target="#dedup-groups-panel"
+                  hx-swap="innerHTML"
+                  title="Sposta giù">
+                  Giù
+                </button>
+                <button type="button" class="btn btn-danger btn-sm"
+                  hx-delete="/ui/dedup/groups/{{$g.ID}}/members/{{$m.StreamID}}?q={{$.Query}}"
+                  hx-target="#dedup-groups-panel"
+                  hx-swap="innerHTML"
+                  hx-confirm="Separare {{$m.StreamName}} dal gruppo ed escluderla dal raggruppamento automatico?">
+                  Separa
+                </button>
+              </div>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </article>
+  {{end}}
+</div>
+
+{{if .HasMore}}
+<div class="load-more">
+  <button type="button" class="btn"
+    hx-get="/ui/dedup/groups?q={{.Query}}&offset={{.NextOffset}}"
+    hx-target="#dedup-groups-panel"
+    hx-swap="innerHTML">
+    Mostra altri
+  </button>
+</div>
+{{end}}
+{{else}}
+<p class="empty">Nessun gruppo trovato. Sincronizza almeno due sorgenti dello stesso canale live o clicca «Ricalcola ora».</p>
+{{end}}
+{{end}}

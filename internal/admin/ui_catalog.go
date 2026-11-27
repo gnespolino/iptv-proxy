@@ -51,6 +51,7 @@ type catalogItemsData struct {
 	CategoryID       int64
 	SelectedCategory *catalog.Category
 	IncludeHidden    bool
+	View             string
 	PageSize         int
 	Offset           int
 	NextOffset       int
@@ -65,6 +66,7 @@ type catalogWorkspaceData struct {
 	Kind          catalog.Kind
 	CategoryID    int64
 	IncludeHidden bool
+	View          string
 	Categories    []categoryItemView
 	Items         catalogItemsData
 }
@@ -79,6 +81,7 @@ type catalogSearchData struct {
 	Query      string
 	ListID     catalog.ListID
 	Kind       catalog.Kind
+	View       string
 	Offset     int
 	NextOffset int
 	HasMore    bool
@@ -91,6 +94,7 @@ type catalogPageData struct {
 	ListID        catalog.ListID
 	Kind          catalog.Kind
 	IncludeHidden bool
+	View          string
 	Query         string
 	Workspace     catalogWorkspaceData
 	Search        catalogSearchData
@@ -146,6 +150,13 @@ func (u *uiHandler) ttlOptions() []ttlOption {
 	return opts
 }
 
+func parseCatalogView(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "grid") {
+		return "grid"
+	}
+	return "list"
+}
+
 func parseCatalogParams(r *http.Request) (listID catalog.ListID, kind catalog.Kind, categoryID int64, includeHidden bool, offset int) {
 	q := r.URL.Query()
 	if raw := strings.TrimSpace(q.Get("list_id")); raw != "" {
@@ -176,6 +187,7 @@ func parseCatalogParams(r *http.Request) (listID catalog.ListID, kind catalog.Ki
 func (u *uiHandler) handleCatalogPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	listID, kind, categoryID, includeHidden, _ := parseCatalogParams(r)
+	view := parseCatalogView(r.URL.Query().Get("view"))
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
 	lists, err := u.c.Store.Lists(ctx)
@@ -186,14 +198,16 @@ func (u *uiHandler) handleCatalogPage(w http.ResponseWriter, r *http.Request) {
 
 	data := catalogPageData{
 		pageMeta: pageMeta{
-			Title:   "Catalogo",
-			Nav:     "catalog",
-			Version: u.version,
+			Title:     "Catalogo",
+			Nav:       "catalog",
+			Version:   u.version,
+			PlayerURL: u.playerURL,
 		},
 		Lists:         lists,
 		ListID:        listID,
 		Kind:          kind,
 		IncludeHidden: includeHidden,
+		View:          view,
 		Query:         query,
 	}
 
@@ -203,6 +217,7 @@ func (u *uiHandler) handleCatalogPage(w http.ResponseWriter, r *http.Request) {
 			u.writeMappedUIError(w, r, err)
 			return
 		}
+		s.View = view
 		data.Search = s
 	} else {
 		ws, err := u.buildCatalogWorkspace(ctx, lists, listID, kind, categoryID, includeHidden)
@@ -210,6 +225,8 @@ func (u *uiHandler) handleCatalogPage(w http.ResponseWriter, r *http.Request) {
 			u.writeMappedUIError(w, r, err)
 			return
 		}
+		ws.View = view
+		ws.Items.View = view
 		data.Workspace = ws
 	}
 
@@ -219,6 +236,7 @@ func (u *uiHandler) handleCatalogPage(w http.ResponseWriter, r *http.Request) {
 func (u *uiHandler) handleUICatalogBrowse(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	listID, kind, categoryID, includeHidden, _ := parseCatalogParams(r)
+	view := parseCatalogView(r.URL.Query().Get("view"))
 	lists, err := u.c.Store.Lists(ctx)
 	if err != nil {
 		u.writeMappedUIError(w, r, err)
@@ -229,12 +247,15 @@ func (u *uiHandler) handleUICatalogBrowse(w http.ResponseWriter, r *http.Request
 		u.writeMappedUIError(w, r, err)
 		return
 	}
+	ws.View = view
+	ws.Items.View = view
 	u.render(w, "catalog_workspace", ws)
 }
 
 func (u *uiHandler) handleUICatalogItems(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	listID, kind, categoryID, includeHidden, offset := parseCatalogParams(r)
+	view := parseCatalogView(r.URL.Query().Get("view"))
 	lists, err := u.c.Store.Lists(ctx)
 	if err != nil {
 		u.writeMappedUIError(w, r, err)
@@ -245,6 +266,7 @@ func (u *uiHandler) handleUICatalogItems(w http.ResponseWriter, r *http.Request)
 		u.writeMappedUIError(w, r, err)
 		return
 	}
+	items.View = view
 	if r.URL.Query().Get("append") == "1" {
 		u.render(w, "catalog_items_rows", items)
 		return
@@ -260,11 +282,13 @@ func (u *uiHandler) handleUICatalogSearch(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_, _, _, _, offset := parseCatalogParams(r)
+	view := parseCatalogView(r.URL.Query().Get("view"))
 	data, err := u.buildSearchData(ctx, q, offset)
 	if err != nil {
 		u.writeMappedUIError(w, r, err)
 		return
 	}
+	data.View = view
 	if r.URL.Query().Get("append") == "1" {
 		u.render(w, "catalog_search_rows", data)
 		return
@@ -595,6 +619,7 @@ func (u *uiHandler) handleUIPatchCategory(w http.ResponseWriter, r *http.Request
 		kind = catalog.KindLive
 	}
 	incHidden, _ := parseFormBool(r.FormValue("include_hidden"))
+	view := parseCatalogView(r.FormValue("view"))
 
 	lists, err := u.c.Store.Lists(r.Context())
 	if err != nil {
@@ -606,6 +631,8 @@ func (u *uiHandler) handleUIPatchCategory(w http.ResponseWriter, r *http.Request
 		u.writeMappedUIError(w, r, err)
 		return
 	}
+	ws.View = view
+	ws.Items.View = view
 	u.render(w, "catalog_workspace", ws)
 }
 

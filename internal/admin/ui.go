@@ -40,6 +40,7 @@ type uiHandler struct {
 	tmpl      *template.Template
 	loc       *time.Location
 	version   string
+	playerURL string
 	startedAt time.Time
 
 	acctMu    sync.Mutex
@@ -50,6 +51,7 @@ type pageMeta struct {
 	Title     string
 	Nav       string
 	Version   string
+	PlayerURL string
 	StartedAt time.Time
 	Uptime    time.Duration
 	Flash     string
@@ -77,6 +79,7 @@ func RegisterUI(mux *http.ServeMux, opt Options) {
 	mux.HandleFunc("GET /lists", u.handleListsPage)
 	mux.HandleFunc("GET /profiles", u.handleProfilesPage)
 	mux.HandleFunc("GET /catalog", u.handleCatalogPage)
+	mux.HandleFunc("GET /dedup", u.handleDedupPage)
 	mux.HandleFunc("GET /vod", u.handleVODPage)
 
 	// Dashboard partials & actions
@@ -112,6 +115,13 @@ func RegisterUI(mux *http.ServeMux, opt Options) {
 	mux.HandleFunc("PUT /ui/vod/{key}/pin", u.handleUIVODPin)
 	mux.HandleFunc("DELETE /ui/vod/{key}", u.handleUIVODDelete)
 
+	// Dedup partials & actions
+	mux.HandleFunc("GET /ui/dedup/groups", u.handleUIDedupGroups)
+	mux.HandleFunc("POST /ui/dedup/settings", u.handleUIDedupSettings)
+	mux.HandleFunc("POST /ui/dedup/rebuild", u.handleUIDedupRebuild)
+	mux.HandleFunc("POST /ui/dedup/groups/{id}/move", u.handleUIDedupMove)
+	mux.HandleFunc("DELETE /ui/dedup/groups/{id}/members/{stream_id}", u.handleUIDedupSplit)
+
 	registerExtraUI(mux, u)
 }
 
@@ -121,11 +131,16 @@ func newUI(opt Options) *uiHandler {
 	if err != nil {
 		loc = time.FixedZone("CET", 3600)
 	}
+	playerURL := "/watch"
+	if opt.C != nil && opt.C.Config.PlayerURL != "" {
+		playerURL = opt.C.Config.PlayerURL
+	}
 	u := &uiHandler{
 		a:         a,
 		c:         opt.C,
 		loc:       loc,
 		version:   a.version,
+		playerURL: playerURL,
 		startedAt: a.startedAt,
 		acctCache: make(map[catalog.ListID]cachedAccount),
 	}
@@ -196,6 +211,21 @@ func newUI(opt Options) *uiHandler {
 			}
 			return false
 		},
+		"qualityLabel": func(q catalog.QualityTier) string {
+			switch q {
+			case catalog.Quality4K:
+				return "4K"
+			case catalog.QualityFHD:
+				return "FHD"
+			case catalog.QualityHD:
+				return "HD"
+			case catalog.QualitySD:
+				return "SD"
+			default:
+				return ""
+			}
+		},
+		"lastIdx": func(n int) int { return n - 1 },
 	}
 
 	tmpl, err := template.New("ui").Funcs(funcs).ParseFS(uiFS, "ui/templates/*.html")

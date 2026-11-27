@@ -15,6 +15,7 @@ import (
 
 	"github.com/gnespolino/iptv-proxy/internal/app"
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
+	"github.com/gnespolino/iptv-proxy/internal/player"
 	"github.com/gnespolino/iptv-proxy/internal/redact"
 	"github.com/gnespolino/iptv-proxy/internal/slots"
 	"github.com/gnespolino/iptv-proxy/internal/store"
@@ -105,14 +106,36 @@ func NewAPI(opt Options) *http.ServeMux {
 	// Stream health
 	mux.HandleFunc("GET /api/v1/health", a.handleHealth)
 
+	// Channel deduplication
+	mux.HandleFunc("GET /api/v1/dedup/settings", a.handleGetDedupSettings)
+	mux.HandleFunc("PUT /api/v1/dedup/settings", a.handlePutDedupSettings)
+	mux.HandleFunc("GET /api/v1/dedup/groups", a.handleDedupGroups)
+	mux.HandleFunc("POST /api/v1/dedup/rebuild", a.handleDedupRebuild)
+	mux.HandleFunc("PUT /api/v1/dedup/groups/{id}/order", a.handleReorderDedupGroup)
+	mux.HandleFunc("DELETE /api/v1/dedup/groups/{id}/members/{stream_id}", a.handleSplitDedupGroupMember)
+	mux.HandleFunc("POST /api/v1/dedup/groups/merge", a.handleMergeDedupGroup)
+	mux.HandleFunc("DELETE /api/v1/dedup/exclusions/{stream_id}", a.handleDeleteDedupExclusion)
+
 	return mux
 }
 
-// Handler returns the complete admin HTTP handler (Basic auth + Content-Type guard + API + UI).
+// Handler returns the complete admin HTTP handler (Basic auth + Content-Type guard + API + UI),
+// also mounting the profile-authenticated web player (/watch and /api/client/v1/*) so the "Guarda"
+// link works seamlessly even when the admin is reached through a reverse proxy (e.g. Tailscale Serve).
 func Handler(opt Options) http.Handler {
 	mux := NewAPI(opt)
 	RegisterUI(mux, opt)
-	return withMiddleware(mux, opt.User, opt.Password)
+	protected := withMiddleware(mux, opt.User, opt.Password)
+	if opt.C == nil || opt.C.Player == nil {
+		return protected
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if player.MatchPath(r.URL.Path) {
+			opt.C.Player.ServeHTTP(w, r)
+			return
+		}
+		protected.ServeHTTP(w, r)
+	})
 }
 
 func newAPI(opt Options) *api {
@@ -323,6 +346,8 @@ func (a *api) mapError(err error) (int, string) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return http.StatusNotFound, "not found"
+	case errors.Is(err, store.ErrInvalidGroup):
+		return http.StatusBadRequest, redact.String(err.Error())
 	case errors.Is(err, catalogsync.ErrSyncRunning):
 		return http.StatusConflict, "sync already running"
 	case errors.Is(err, vod.ErrInUse):

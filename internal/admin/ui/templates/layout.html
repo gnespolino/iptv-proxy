@@ -20,6 +20,8 @@
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
 </svg>
 <header class="site-header">
   <div class="header-inner">
@@ -30,6 +32,8 @@
       <a href="/profiles" {{if eq .Nav "profiles"}}aria-current="page"{{end}}>Profili</a>
       <a href="/vod" {{if eq .Nav "vod"}}aria-current="page"{{end}}>Film in cache</a>
       <a href="/lists" {{if eq .Nav "lists"}}aria-current="page"{{end}}>Liste</a>
+      <a href="/dedup" {{if eq .Nav "dedup"}}aria-current="page"{{end}}>Deduplica</a>
+      <a href="{{if .PlayerURL}}{{.PlayerURL}}{{else}}/watch{{end}}" target="_blank" rel="noopener">Guarda ↗</a>
     </nav>
     <div id="tally" class="tally" hx-get="/ui/tally" hx-trigger="load, every 5s" hx-swap="outerHTML" aria-live="polite">
       <span class="tally-light"></span><span class="tally-text">…</span>

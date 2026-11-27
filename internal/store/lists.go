@@ -116,7 +116,14 @@ func (s *Store) DeleteList(ctx context.Context, id catalog.ListID) error {
 	if err != nil {
 		return fmt.Errorf("store: delete list %d: %w", id, err)
 	}
-	return mustAffect(res, "delete list", int64(id))
+	if err := mustAffect(res, "delete list", int64(id)); err != nil {
+		return err
+	}
+	// Dissolve any channel group left with fewer than 2 members after cascading stream deletes.
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM channel_groups WHERE id NOT IN (
+		SELECT group_id FROM channel_group_members GROUP BY group_id HAVING COUNT(*) >= 2
+	)`)
+	return nil
 }
 
 // MarkListSynced records the outcome of a sync. On success (syncErr == nil)

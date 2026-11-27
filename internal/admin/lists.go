@@ -250,6 +250,7 @@ func (a *api) updateList(ctx context.Context, id catalog.ListID, in listInput) (
 	if a.c.Arbiter != nil && updated.MaxConns > 0 {
 		a.c.Arbiter.SetCapacity(updated.ID, updated.MaxConns)
 	}
+	_ = a.rebuildDedup(ctx)
 	return a.c.Store.GetList(ctx, updated.ID)
 }
 
@@ -260,6 +261,7 @@ func (a *api) deleteList(ctx context.Context, id catalog.ListID) error {
 	if a.c.Arbiter != nil {
 		a.c.Arbiter.SetCapacity(id, 0)
 	}
+	_ = a.rebuildDedup(ctx)
 	return nil
 }
 

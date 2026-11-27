@@ -109,7 +109,12 @@ func (h *handler) profile(r *http.Request, user, pass string) (catalog.Profile, 
 }
 
 func (h *handler) client(r *http.Request, p catalog.Profile) live.ClientInfo {
-	return live.ClientInfo{ProfileID: p.ID, Name: p.Name, Addr: clientIP(r)}
+	return live.ClientInfo{
+		ProfileID: p.ID,
+		Name:      p.Name,
+		Addr:      clientIP(r),
+		Capable4K: live.ParseCapable4K(r),
+	}
 }
 
 // clientIP returns the remote IP; X-Forwarded-For is trusted only from loopback.

@@ -53,6 +53,7 @@
         {{end}}
         · {{since .Since}}
         {{if .Reconnects}}· {{.Reconnects}} {{if eq .Reconnects 1}}riconnessione{{else}}riconnessioni{{end}}{{end}}
+        {{if .Failovers}}· {{.Failovers}} failover{{if .ActiveStreamName}} ({{.ActiveStreamName}}){{end}}{{else if and .ActiveStreamID (ne .ActiveStreamID .StreamID)}}· sorgente: {{.ActiveStreamName}}{{end}}
       </div>
       <div class="onair-meta">
         <div class="meter {{if lt .BufferedAhead.Seconds 5.0}}low{{end}}" title="Buffer davanti al player: {{fmtFloat1 .BufferedAhead.Seconds}} s">

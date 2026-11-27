@@ -23,6 +23,33 @@ poco margine per i player delle TV.
 
 ## Avvio rapido
 
+### Con Docker Compose (immagine precompilata GHCR)
+
+```bash
+mkdir -p data && sudo chown 1000:1000 data
+cp .env.example .env          # imposta IPTVP_ADMIN_PASSWORD e (opzionale) lista/profili
+docker compose up -d
+```
+
+### Con `docker run`
+
+```bash
+mkdir -p data && sudo chown 1000:1000 data
+docker run -d --name iptv-proxy --restart unless-stopped \
+  -p 8095:8095 -p 127.0.0.1:8096:8096 \
+  -v "$PWD/data:/data" \
+  -e TZ=Europe/Rome \
+  -e IPTVP_ADMIN_PASSWORD="cambia-questa-password" \
+  -e IPTVP_BOOTSTRAP_LIST_URL="http://provider.invalid:8080/get.php?username=utente&password=password&type=m3u_plus&output=ts" \
+  -e IPTVP_BOOTSTRAP_PROFILES="Salotto:salotto:password-tv" \
+  ghcr.io/gnespolino/iptv-proxy:latest
+```
+
+- **Permessi di `./data`**: il container gira di default come `1000:1000`. Se il tuo utente ha UID/GID diverso, esegui `chown 1000:1000 ./data` oppure aggiungi `--user "$(id -u):$(id -g)"` (o `user: "<uid>:<gid>"` in `docker-compose.yml`).
+- **Tipi di lista**: `IPTVP_BOOTSTRAP_LIST_URL` (e il pannello admin) supporta sia liste **Xtream Codes** sia playlist **M3U pure** (anche senza API Xtream sul provider).
+
+### Da sorgenti (sviluppo)
+
 ```bash
 cp .env.example .env          # imposta almeno IPTVP_ADMIN_PASSWORD e la lista del provider
 just build
@@ -34,7 +61,7 @@ just run
 
 Per provarlo senza un provider vero c'è un finto server Xtream: `just fake` (porta 9999, utente e password `demo`).
 
-Per il deploy con Docker vedi [docs/deploy.md](docs/deploy.md); l'API del pannello è in [docs/api.md](docs/api.md).
+Per il deploy su server domestico vedi [docs/deploy.md](docs/deploy.md); l'API del pannello è in [docs/api.md](docs/api.md).
 
 ## Configurazione
 

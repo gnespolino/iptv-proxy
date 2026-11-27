@@ -43,9 +43,10 @@ func (u *uiHandler) handleProfilesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	u.render(w, "profiles_page", profilesPageData{
 		pageMeta: pageMeta{
-			Title:   "Profili",
-			Nav:     "profiles",
-			Version: u.version,
+			Title:     "Profili",
+			Nav:       "profiles",
+			Version:   u.version,
+			PlayerURL: u.playerURL,
 		},
 		Panel: panel,
 	})

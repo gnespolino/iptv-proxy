@@ -136,13 +136,25 @@ func (s *Store) CreateProfile(ctx context.Context, p catalog.Profile) (int64, er
 }
 
 // UpdateProfile updates a profile and replaces its list associations. Returns
-// ErrNotFound if p.ID does not exist.
+// ErrNotFound if p.ID does not exist. When the password changes or the profile
+// is disabled, existing player sessions for this profile are revoked.
 func (s *Store) UpdateProfile(ctx context.Context, p catalog.Profile) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: update profile %d: %w", p.ID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	var prevPassword string
+	var prevEnabled int
+	err = tx.QueryRowContext(ctx, `SELECT password, enabled FROM profiles WHERE id = ?`, p.ID).
+		Scan(&prevPassword, &prevEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("store: update profile %d: %w", p.ID, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("store: update profile %d: %w", p.ID, err)
+	}
 
 	res, err := tx.ExecContext(ctx, `UPDATE profiles SET name = ?, username = ?, password = ?, enabled = ? WHERE id = ?`,
 		p.Name, p.Username, p.Password, boolInt(p.Enabled), p.ID)
@@ -157,6 +169,11 @@ func (s *Store) UpdateProfile(ctx context.Context, p catalog.Profile) error {
 	}
 	if err := putProfileLists(ctx, tx, p.ID, p.ListIDs); err != nil {
 		return fmt.Errorf("store: update profile %d: %w", p.ID, err)
+	}
+	if !p.Enabled || p.Password != prevPassword {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM player_sessions WHERE profile_id = ?`, p.ID); err != nil {
+			return fmt.Errorf("store: revoke player sessions %d: %w", p.ID, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: update profile %d: %w", p.ID, err)

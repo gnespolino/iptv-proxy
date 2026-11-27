@@ -23,7 +23,12 @@ func panelClient(r *http.Request) live.ClientInfo {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	return live.ClientInfo{ProfileID: -1, Name: "Pannello", Addr: host}
+	return live.ClientInfo{
+		ProfileID: -1,
+		Name:      "Pannello",
+		Addr:      host,
+		Capable4K: live.ParseCapable4K(r),
+	}
 }
 
 func registerExtraUI(mux *http.ServeMux, u *uiHandler) {
@@ -299,7 +304,7 @@ func (u *uiHandler) buildProfileCategories(r *http.Request, id int64) (profileCa
 	names := listNameMap(lists)
 	counts, _ := u.c.Store.CategoryCounts(ctx, prof.ListIDs)
 	d := profileCategoriesData{
-		pageMeta:     pageMeta{Title: "Categorie di " + prof.Name, Nav: "profiles", Version: u.version},
+		pageMeta:     pageMeta{Title: "Categorie di " + prof.Name, Nav: "profiles", Version: u.version, PlayerURL: u.playerURL},
 		Profile:      prof,
 		Mode:         pc.Mode,
 		ShowListName: len(prof.ListIDs) > 1,

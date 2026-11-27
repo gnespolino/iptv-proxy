@@ -30,9 +30,10 @@ func (u *uiHandler) handleListsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	u.render(w, "lists_page", listsPageData{
 		pageMeta: pageMeta{
-			Title:   "Liste",
-			Nav:     "lists",
-			Version: u.version,
+			Title:     "Liste",
+			Nav:       "lists",
+			Version:   u.version,
+			PlayerURL: u.playerURL,
 		},
 		Panel: panel,
 	})

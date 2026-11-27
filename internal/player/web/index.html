@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>iptv-proxy · Guarda</title>
+  <link rel="stylesheet" href="/watch/assets/style.css">
+  <script src="/watch/assets/mpegts.min.js" defer></script>
+  <script src="/watch/assets/app.js" defer></script>
+</head>
+<body>
+  <svg width="0" height="0" class="sr-svg" aria-hidden="true">
+    <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.5v15a1 1 0 0 0 1.5.86l12.4-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect fill="currentColor" x="6" y="4" width="4" height="16" rx="1"/><rect fill="currentColor" x="14" y="4" width="4" height="16" rx="1"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.6 9.7l5.8-.8Z"/></symbol>
+    <symbol id="i-star-on" viewBox="0 0 24 24"><path fill="currentColor" d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.6 9.7l5.8-.8Z"/></symbol>
+    <symbol id="i-vol" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5Z"/><path d="M22 9l-6 6M16 9l6 6"/></symbol>
+    <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  </svg>
+
+  <!-- Login screen -->
+  <section id="login-view" class="login-view" hidden>
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <h1>iptv-proxy</h1>
+      </div>
+      <p class="login-sub">Accedi con le credenziali del tuo profilo per guardare TV Live, Film e Serie.</p>
+      <form id="login-form" class="login-form" autocomplete="on">
+        <label class="field">
+          <span>Utente</span>
+          <input type="text" id="login-user" name="username" required autocomplete="username" autofocus>
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input type="password" id="login-pass" name="password" required autocomplete="current-password">
+        </label>
+        <div id="login-error" class="form-error" role="alert" hidden></div>
+        <button type="submit" id="login-submit" class="btn btn-primary btn-block">Accedi</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Authenticated application -->
+  <div id="app-view" class="app-view" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" id="btn-cats-toggle" class="icon-btn mobile-only" aria-label="Categorie" title="Categorie">
+          <svg class="icon"><use href="#i-menu"/></svg>
+        </button>
+        <a href="/watch" class="brand" id="brand-home">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>iptv-proxy</span>
+        </a>
+        <nav class="section-nav" aria-label="Sezioni">
+          <button type="button" class="nav-tab" data-section="favorites">Preferiti</button>
+          <button type="button" class="nav-tab is-active" data-section="live">TV Live</button>
+          <button type="button" class="nav-tab" data-section="movie">Film</button>
+          <button type="button" class="nav-tab" data-section="series">Serie</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div class="search-wrap">
+          <svg class="icon search-icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input type="search" id="search-input" class="search-input" placeholder="Cerca canali, film, serie…" aria-label="Cerca nel catalogo">
+        </div>
+        <div id="slot-pill" class="slot-pill" title="Stato connessione upstream">
+          <span class="slot-dot"></span>
+          <span id="slot-text">Libero</span>
+        </div>
+        <div class="profile-box">
+          <span id="profile-name" class="profile-name"></span>
+          <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">Esci</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside id="sidebar" class="sidebar" aria-label="Categorie">
+        <div class="sidebar-head">
+          <h2>Categorie</h2>
+          <button type="button" id="btn-cats-close" class="icon-btn mobile-only" aria-label="Chiudi categorie">
+            <svg class="icon"><use href="#i-close"/></svg>
+          </button>
+        </div>
+        <div class="sidebar-filter">
+          <input type="search" id="cat-filter" placeholder="Filtra categorie…" aria-label="Filtra categorie">
+        </div>
+        <ul id="cat-list" class="cat-list"></ul>
+      </aside>
+
+      <main class="content">
+        <!-- Dedicated player stage -->
+        <section id="player-stage" class="player-stage" aria-label="Player video">
+          <div class="player-frame" id="player-frame">
+            <video id="video" playsinline controls></video>
+            <div id="player-idle" class="player-idle">
+              <div class="idle-inner">
+                <svg class="icon icon-xl" aria-hidden="true"><use href="#i-play"/></svg>
+                <p id="player-idle-text">Seleziona un canale o un contenuto per iniziare la visione.</p>
+              </div>
+            </div>
+            <div id="player-banner" class="player-banner" role="alert" hidden>
+              <span id="player-banner-text"></span>
+              <button type="button" id="banner-copy-vlc" class="btn btn-sm btn-primary" hidden>Copia link per VLC</button>
+            </div>
+          </div>
+
+          <div class="player-bar">
+            <div class="player-meta">
+              <div class="player-title-row">
+                <span id="live-badge" class="live-badge" hidden>IN DIRETTA</span>
+                <strong id="now-title" class="now-title">Nessun contenuto in riproduzione</strong>
+              </div>
+              <div id="epg-box" class="epg-box" hidden>
+                <div id="epg-now" class="epg-line"></div>
+                <div id="epg-next" class="epg-line epg-next"></div>
+              </div>
+              <div id="player-status" class="player-status"></div>
+            </div>
+
+            <div class="player-actions">
+              <button type="button" id="btn-prev" class="icon-btn" title="Canale precedente (↑)" aria-label="Canale precedente" hidden>
+                <svg class="icon"><use href="#i-prev"/></svg>
+              </button>
+              <button type="button" id="btn-playpause" class="icon-btn" title="Play / Pausa (Spazio)" aria-label="Play o pausa" disabled>
+                <svg class="icon" id="icon-playpause"><use href="#i-play"/></svg>
+              </button>
+              <button type="button" id="btn-next" class="icon-btn" title="Canale successivo (↓)" aria-label="Canale successivo" hidden>
+                <svg class="icon"><use href="#i-next"/></svg>
+              </button>
+              <button type="button" id="btn-next-ep" class="btn btn-sm btn-ghost" title="Prossimo episodio" hidden>
+                Prossimo ep.
+              </button>
+              <button type="button" id="btn-mute" class="icon-btn" title="Muto (M)" aria-label="Muto" disabled>
+                <svg class="icon" id="icon-mute"><use href="#i-vol"/></svg>
+              </button>
+              <input type="range" id="vol-slider" class="vol-slider" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+              <button type="button" id="btn-full" class="icon-btn" title="Schermo intero (F)" aria-label="Schermo intero" disabled>
+                <svg class="icon"><use href="#i-full"/></svg>
+              </button>
+              <button type="button" id="btn-fav" class="icon-btn" title="Preferito" aria-label="Aggiungi ai preferiti" disabled>
+                <svg class="icon" id="icon-fav"><use href="#i-star"/></svg>
+              </button>
+              <button type="button" id="btn-vlc" class="btn btn-sm btn-ghost" title="Copia link per VLC / mpv / Infuse" disabled>
+                <svg class="icon"><use href="#i-copy"/></svg>
+                <span>Copia link per VLC</span>
+              </button>
+              <button type="button" id="btn-stop" class="icon-btn" title="Chiudi riproduzione" aria-label="Chiudi riproduzione" disabled>
+                <svg class="icon"><use href="#i-close"/></svg>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Series detail panel (closable) -->
+        <section id="series-panel" class="series-panel" hidden aria-label="Dettaglio serie">
+          <div class="series-head">
+            <div class="series-head-main">
+              <img id="series-cover" class="series-cover" alt="" hidden>
+              <div>
+                <h2 id="series-title"></h2>
+                <p id="series-meta" class="muted"></p>
+                <p id="series-plot" class="series-plot"></p>
+              </div>
+            </div>
+            <div class="series-head-actions">
+              <button type="button" id="btn-series-fav" class="icon-btn" title="Preferito" aria-label="Preferito">
+                <svg class="icon" id="icon-series-fav"><use href="#i-star"/></svg>
+              </button>
+              <button type="button" id="btn-series-close" class="btn btn-sm btn-ghost">
+                <svg class="icon"><use href="#i-close"/></svg> Chiudi
+              </button>
+            </div>
+          </div>
+          <div id="season-tabs" class="season-tabs"></div>
+          <div id="episode-list" class="episode-list"></div>
+        </section>
+
+        <!-- Catalog toolbar + items -->
+        <section class="catalog-section">
+          <div class="catalog-toolbar">
+            <div>
+              <h2 id="catalog-heading">TV Live</h2>
+              <span id="catalog-count" class="muted"></span>
+            </div>
+            <div class="toolbar-right">
+              <div id="view-toggle" class="view-toggle" role="group" aria-label="Vista">
+                <button type="button" class="icon-btn" data-view="grid" aria-pressed="true" title="Vista a griglia" aria-label="Vista a griglia">
+                  <svg class="icon"><use href="#i-grid"/></svg>
+                </button>
+                <button type="button" class="icon-btn" data-view="list" aria-pressed="false" title="Vista a lista" aria-label="Vista a lista">
+                  <svg class="icon"><use href="#i-list"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="items-container" class="items-container"></div>
+          <div id="load-more-wrap" class="load-more-wrap" hidden>
+            <button type="button" id="btn-load-more" class="btn btn-ghost">Carica altri</button>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

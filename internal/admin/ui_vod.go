@@ -33,9 +33,10 @@ type vodPageData struct {
 func (u *uiHandler) handleVODPage(w http.ResponseWriter, r *http.Request) {
 	u.render(w, "vod_page", vodPageData{
 		pageMeta: pageMeta{
-			Title:   "Film in cache",
-			Nav:     "vod",
-			Version: u.version,
+			Title:     "Film in cache",
+			Nav:       "vod",
+			Version:   u.version,
+			PlayerURL: u.playerURL,
 		},
 		Panel: u.buildVODPanel("", ""),
 	})

@@ -17,6 +17,7 @@
 
 <form id="catalog-filter-form" class="toolbar" method="get" action="/catalog" onsubmit="return false">
   <input type="hidden" name="kind" id="cat-kind" value="{{.Kind}}">
+  <input type="hidden" name="view" id="cat-view" value="{{.View}}">
   <div class="search">
     <label for="cat-search" class="sr-only">Cerca</label>
     <input id="cat-search" type="search" name="q" value="{{.Query}}" autocomplete="off"
@@ -68,6 +69,17 @@
 </div>
 {{end}}
 
+{{define "view_switch"}}
+<div class="seg" role="group" aria-label="Vista">
+  <button type="button" data-view-set="list" aria-pressed="{{if ne .View "grid"}}true{{else}}false{{end}}" title="Vista a lista">
+    <svg class="icon"><use href="#i-list"/></svg> Lista
+  </button>
+  <button type="button" data-view-set="grid" aria-pressed="{{if eq .View "grid"}}true{{else}}false{{end}}" title="Vista a griglia">
+    <svg class="icon"><use href="#i-grid"/></svg> Griglia
+  </button>
+</div>
+{{end}}
+
 {{define "catalog_workspace"}}
 <div class="catalog-layout">
   <aside class="card cat-panel" aria-labelledby="cat-sidebar-h">
@@ -83,6 +95,7 @@
       <li class="cat-item {{if eq .CategoryID 0}}active{{end}}" data-label="tutte">
         <a class="cat-link" href="/catalog?list_id={{.ListID}}&kind={{.Kind}}"
           hx-get="/ui/catalog/items?list_id={{.ListID}}&kind={{.Kind}}&category_id=0{{if .IncludeHidden}}&include_hidden=1{{end}}"
+          hx-include="#cat-view"
           hx-target="#catalog-items-panel" hx-swap="innerHTML"
           onclick="this.closest('ul').querySelectorAll('.active').forEach(e=>e.classList.remove('active')); this.parentNode.classList.add('active')">
           Tutte
@@ -107,6 +120,7 @@
   data-label="{{displayName .Item.Category.Name .Item.Category.CustomName}}">
   <a class="cat-link" href="/catalog?list_id={{.ListID}}&kind={{.Kind}}&category_id={{.Item.Category.ID}}"
     hx-get="/ui/catalog/items?list_id={{.ListID}}&kind={{.Kind}}&category_id={{.Item.Category.ID}}{{if .IncludeHidden}}&include_hidden=1{{end}}"
+    hx-include="#cat-view"
     hx-target="#catalog-items-panel" hx-swap="innerHTML"
     onclick="this.closest('ul').querySelectorAll('.active').forEach(e=>e.classList.remove('active')); this.parentNode.classList.add('active')"
     title="{{displayName .Item.Category.Name .Item.Category.CustomName}}{{if .Item.Category.Hidden}} (nascosta a tutte le TV){{end}}">
@@ -137,6 +151,7 @@
   </div>
   <div class="actions">
     {{template "kind_switch" .}}
+    {{template "view_switch" .}}
     {{if .SelectedCategory}}
     <details class="more">
       <summary class="btn btn-sm"><svg class="icon"><use href="#i-edit"/></svg> Rinomina</summary>
@@ -145,6 +160,7 @@
         <input type="hidden" name="list_id" value="{{.ListID}}">
         <input type="hidden" name="kind" value="{{.Kind}}">
         <input type="hidden" name="include_hidden" value="{{if .IncludeHidden}}1{{else}}0{{end}}">
+        <input type="hidden" name="view" value="{{.View}}">
         <label for="rename-cat" class="sr-only">Nuovo nome</label>
         <input id="rename-cat" type="text" name="custom_name" value="{{.SelectedCategory.CustomName}}" placeholder="{{.SelectedCategory.Name}}">
         <button type="submit" class="btn btn-sm btn-primary">Salva nome</button>
@@ -153,7 +169,7 @@
     {{end}}
   </div>
 </div>
-<div class="item-rows" id="catalog-items-list">
+<div class="item-rows{{if eq .View "grid"}} is-grid{{end}}" id="catalog-items-list">
   {{template "catalog_items_rows" .}}
 </div>
 {{end}}
@@ -176,13 +192,18 @@
 {{end}}
 
 {{define "catalog_search_panel"}}
-<div class="catalog-layout" style="grid-template-columns: minmax(0, 1fr) minmax(340px, 460px);">
+<div class="catalog-layout is-search">
   <section>
     <div class="items-head">
-      <h2>Risultati per &ldquo;{{.Query}}&rdquo;</h2>
-      <span class="muted">In tutte le liste</span>
+      <div>
+        <h2>Risultati per &ldquo;{{.Query}}&rdquo;</h2>
+        <span class="muted">In tutte le liste</span>
+      </div>
+      <div class="actions">
+        {{template "view_switch" .}}
+      </div>
     </div>
-    <div class="item-rows" id="catalog-search-list">
+    <div class="item-rows{{if eq .View "grid"}} is-grid{{end}}" id="catalog-search-list">
       {{template "catalog_search_rows" .}}
     </div>
   </section>
@@ -214,7 +235,7 @@
     {{if .Stream.Logo}}
       <img src="{{.Stream.Logo}}" alt="" class="item-logo{{if eq .Stream.Kind "movie"}} poster{{end}}" loading="lazy">
     {{else}}
-      <span class="item-logo-placeholder" aria-hidden="true">{{.Initials}}</span>
+      <span class="item-logo-placeholder{{if eq .Stream.Kind "movie"}} poster{{end}}" aria-hidden="true">{{.Initials}}</span>
     {{end}}
     <div style="min-width: 0;">
       <div class="item-name" title="{{displayName .Stream.Name .Stream.CustomName}}">{{displayName .Stream.Name .Stream.CustomName}}</div>
@@ -243,7 +264,7 @@
         <svg class="icon"><use href="{{if .Stream.Hidden}}#i-eye-off{{else}}#i-eye{{end}}"/></svg>
       </button>
       <button type="button" class="btn btn-icon" title="Modifica" aria-label="Modifica"
-        onclick="var d=document.getElementById('edit-{{.Stream.ID}}'); d.hidden=!d.hidden">
+        aria-expanded="false" aria-controls="edit-{{.Stream.ID}}" data-edit-toggle="edit-{{.Stream.ID}}">
         <svg class="icon"><use href="#i-edit"/></svg>
       </button>
     </div>
@@ -282,7 +303,7 @@
     {{if .Series.Cover}}
       <img src="{{.Series.Cover}}" alt="" class="item-logo poster" loading="lazy">
     {{else}}
-      <span class="item-logo-placeholder" aria-hidden="true">{{.Initials}}</span>
+      <span class="item-logo-placeholder poster" aria-hidden="true">{{.Initials}}</span>
     {{end}}
     <div style="min-width: 0;">
       <div class="item-name" title="{{displayName .Series.Name .Series.CustomName}}">{{displayName .Series.Name .Series.CustomName}}</div>
@@ -294,6 +315,9 @@
     </div>
     <div class="item-actions">
       <button type="button" class="btn btn-sm"
+        aria-expanded="false"
+        aria-controls="series-detail-{{.Series.ID}}"
+        data-series-toggle="{{.Series.ID}}"
         hx-get="/ui/catalog/series/{{.Series.ID}}" hx-target="#series-detail-{{.Series.ID}}" hx-swap="innerHTML">
         Episodi
       </button>
@@ -309,7 +333,7 @@
         <svg class="icon"><use href="{{if .Series.Hidden}}#i-eye-off{{else}}#i-eye{{end}}"/></svg>
       </button>
       <button type="button" class="btn btn-icon" title="Modifica" aria-label="Modifica"
-        onclick="var d=document.getElementById('sedit-{{.Series.ID}}'); d.hidden=!d.hidden">
+        aria-expanded="false" aria-controls="sedit-{{.Series.ID}}" data-edit-toggle="sedit-{{.Series.ID}}">
         <svg class="icon"><use href="#i-edit"/></svg>
       </button>
     </div>
@@ -321,12 +345,18 @@
       <button type="submit" class="btn btn-sm">Salva nome</button>
     </form>
   </div>
-  <div id="series-detail-{{.Series.ID}}"></div>
+  <div id="series-detail-{{.Series.ID}}" hidden></div>
 </article>
 {{end}}
 
 {{define "catalog_series_detail"}}
 <div class="series-episodes">
+  <div class="series-episodes-head">
+    <span class="muted">{{if .Seasons}}{{len .Seasons}} {{if eq (len .Seasons) 1}}stagione{{else}}stagioni{{end}}{{else}}Episodi{{end}}</span>
+    <button type="button" class="btn btn-sm" data-series-close="{{.SeriesID}}" aria-label="Chiudi episodi">
+      <svg class="icon"><use href="#i-close"/></svg> Chiudi
+    </button>
+  </div>
   {{if .Seasons}}
     {{range .Seasons}}
     <div class="season-block">

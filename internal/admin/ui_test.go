@@ -63,7 +63,7 @@ func TestUIAuthStaticAndNoExternalHTTP(t *testing.T) {
 	env := newTestEnv(t)
 
 	// Unauthenticated UI & static routes must return 401.
-	for _, path := range []string{"/", "/lists", "/profiles", "/catalog", "/vod", "/static/style.css", "/static/htmx.min.js"} {
+	for _, path := range []string{"/", "/lists", "/profiles", "/catalog", "/dedup", "/vod", "/static/style.css", "/static/htmx.min.js"} {
 		resp, err := env.cl.Get(env.adminSrv.URL + path)
 		if err != nil {
 			t.Fatalf("GET %s without auth: %v", path, err)
@@ -625,5 +625,237 @@ func TestUICreateM3UListWithoutLeakingTheURL(t *testing.T) {
 	l, err := env.c.Store.GetList(context.Background(), id)
 	if err != nil || l.Name != "Playlist 2" || l.EPGURL == "" || l.PlaylistURL == "" {
 		t.Fatalf("after edit: %+v %v", l, err)
+	}
+}
+
+func TestUICatalogViewToggleSeriesCloseAndTemplates(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	if err := env.c.Sync.SyncNow(ctx, 1); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	series, err := env.c.Store.SeriesList(ctx, store.SeriesFilter{Limit: 1})
+	if err != nil || len(series) == 0 {
+		t.Fatalf("load series: %v", err)
+	}
+	sid := series[0].ID
+
+	// Default catalog (live) includes the Lista/Griglia toggle and SVG sprite symbols, defaulting to list.
+	resp, html := env.doUI(http.MethodGet, "/catalog", nil, false)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /catalog = %d", resp.StatusCode)
+	}
+	assertContainsAll(t, "catalog default view", html,
+		`id="i-list"`,
+		`id="i-grid"`,
+		`data-view-set="list"`,
+		`data-view-set="grid"`,
+		`<div class="item-rows" id="catalog-items-list">`,
+	)
+
+	// Passing view=grid switches markup server-side on live, movie, series, and search.
+	for _, tc := range []struct {
+		name     string
+		path     string
+		hx       bool
+		expected []string
+	}{
+		{
+			name: "live grid",
+			path: "/catalog?kind=live&view=grid",
+			expected: []string{
+				`<input type="hidden" name="view" id="cat-view" value="grid">`,
+				`data-view-set="grid" aria-pressed="true"`,
+				`<div class="item-rows is-grid" id="catalog-items-list">`,
+				"Rai 1 HD",
+			},
+		},
+		{
+			name: "movie grid",
+			path: "/catalog?kind=movie&view=grid",
+			expected: []string{
+				`data-view-set="grid" aria-pressed="true"`,
+				`<div class="item-rows is-grid" id="catalog-items-list">`,
+				"La Vita è Bella",
+			},
+		},
+		{
+			name: "series grid",
+			path: "/catalog?kind=series&view=grid",
+			expected: []string{
+				`data-view-set="grid" aria-pressed="true"`,
+				`<div class="item-rows is-grid" id="catalog-items-list">`,
+				`aria-expanded="false"`,
+				fmt.Sprintf(`aria-controls="series-detail-%d"`, sid),
+				fmt.Sprintf(`data-series-toggle="%d"`, sid),
+				fmt.Sprintf(`hx-target="#series-detail-%d"`, sid),
+				fmt.Sprintf(`id="series-detail-%d"`, sid),
+			},
+		},
+		{
+			name: "search grid",
+			path: "/ui/catalog/search?q=Rai&view=grid",
+			hx:   true,
+			expected: []string{
+				`catalog-layout is-search`,
+				`data-view-set="grid" aria-pressed="true"`,
+				`<div class="item-rows is-grid" id="catalog-search-list">`,
+				"Risultati per",
+			},
+		},
+	} {
+		resp, body := env.doUI(http.MethodGet, tc.path, nil, tc.hx)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", tc.path, resp.StatusCode, body)
+		}
+		assertContainsAll(t, tc.name, body, tc.expected...)
+	}
+
+	// Series episodes detail includes an explicit Chiudi button wired to the series ID.
+	resp, detailHTML := env.doUI(http.MethodGet, fmt.Sprintf("/ui/catalog/series/%d", sid), nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /ui/catalog/series/%d = %d: %s", sid, resp.StatusCode, detailHTML)
+	}
+	assertContainsAll(t, "series detail close button", detailHTML,
+		fmt.Sprintf(`data-series-close="%d"`, sid),
+		`<use href="#i-close"/>`,
+		"Chiudi",
+	)
+}
+
+func TestUIDedupPageSettingsMoveSplitAndRebuild(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	l2, err := env.c.Store.CreateList(ctx, catalog.List{
+		Name:        "Secondaria",
+		Kind:        catalog.ListM3U,
+		PlaylistURL: "http://playlist.invalid/u/dedup-secret-99/list.m3u8",
+		MaxConns:    1,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.c.Store.ApplySnapshot(ctx, l2, catalog.Snapshot{
+		Streams: []catalog.SnapStream{
+			{Kind: catalog.KindLive, UpstreamID: "d1", Name: "IT | Sky Sport F1 FHD", SourceURL: "http://playlist.invalid/1.ts"},
+			{Kind: catalog.KindLive, UpstreamID: "d2", Name: "Sky Sport F1 [Backup]", SourceURL: "http://playlist.invalid/2.ts"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rebuild from UI.
+	resp, html := env.doUI(http.MethodPost, "/ui/dedup/rebuild", url.Values{}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/dedup/rebuild = %d: %s", resp.StatusCode, html)
+	}
+	assertContainsAll(t, "rebuild ui", html, "Gruppi ricalcolati", "Sky Sport F1", "3 sorgenti", "Secondaria")
+	assertNoSecret(t, "POST /ui/dedup/rebuild", []byte(html), "dedup-secret-99", upPass, adminPass)
+
+	// Full /dedup page renders all three toggles and navbar active state without leaking secrets.
+	resp, page := env.doUI(http.MethodGet, "/dedup", nil, false)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /dedup = %d: %s", resp.StatusCode, page)
+	}
+	assertContainsAll(t, "GET /dedup", page,
+		"Deduplica automatica canali live",
+		"Raggruppa qualità differenti (4K, FHD, HD, SD)",
+		"Preferisci 4K quando possibile",
+		"Ricalcola ora",
+		"Separa",
+		"Su",
+		"Giù",
+	)
+	assertNoSecret(t, "GET /dedup", []byte(page), "dedup-secret-99", upPass, adminPass)
+
+	// Toggle settings with merge_qualities=0 and prefer_4k=1 -> prefer_4k forced off and rendered disabled.
+	resp, settingsHTML := env.doUI(http.MethodPost, "/ui/dedup/settings", url.Values{
+		"enabled":         {"1"},
+		"merge_qualities": {"0"},
+		"prefer_4k":       {"1"},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/dedup/settings = %d: %s", resp.StatusCode, settingsHTML)
+	}
+	assertContainsAll(t, "merge_qualities=0 disables prefer_4k", settingsHTML, `id="dedup-prefer-4k"`, `disabled`)
+	savedDS, err := env.c.Store.GetDedupSettings(ctx)
+	if err != nil || !savedDS.Enabled || savedDS.MergeQualities || savedDS.Prefer4K {
+		t.Fatalf("unexpected stored settings: %+v err=%v", savedDS, err)
+	}
+
+	// Re-enable merge_qualities=1 + rebuild so the 3-member group is active, then test Move and Split.
+	resp, _ = env.doUI(http.MethodPost, "/ui/dedup/settings", url.Values{
+		"enabled":         {"1"},
+		"merge_qualities": {"1"},
+		"prefer_4k":       {"1"},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /ui/dedup/settings restore = %d", resp.StatusCode)
+	}
+
+	groups, err := env.c.Store.DedupGroups(ctx)
+	if err != nil || len(groups) != 1 || len(groups[0].Members) != 3 {
+		t.Fatalf("DedupGroups = %+v err=%v", groups, err)
+	}
+	grp := groups[0]
+	secondStream := grp.Members[1].StreamID
+
+	resp, moveHTML := env.doUI(http.MethodPost, fmt.Sprintf("/ui/dedup/groups/%d/move", grp.ID), url.Values{
+		"stream_id": {fmt.Sprintf("%d", secondStream)},
+		"dir":       {"up"},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST move up = %d: %s", resp.StatusCode, moveHTML)
+	}
+	assertContainsAll(t, "move up", moveHTML, "Ordine sorgenti aggiornato", "ordine manuale")
+	afterMove, _ := env.c.Store.GroupForStream(ctx, secondStream)
+	if afterMove == nil || afterMove.PrimaryStreamID != secondStream {
+		t.Fatalf("expected stream %d promoted to primary, got %+v", secondStream, afterMove)
+	}
+
+	// Split third member from UI.
+	thirdStream := afterMove.Members[2].StreamID
+	resp, splitHTML := env.doUI(http.MethodDelete, fmt.Sprintf("/ui/dedup/groups/%d/members/%d", grp.ID, thirdStream), nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE member UI = %d: %s", resp.StatusCode, splitHTML)
+	}
+	assertContainsAll(t, "split member", splitHTML, "2 sorgenti", "Sorgente separata")
+}
+
+func TestUIPlayerLinkAndMountedWatchHandler(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Admin nav includes "Guarda" link with target="_blank" pointing to /watch.
+	resp, html := env.doUI(http.MethodGet, "/", nil, false)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d", resp.StatusCode)
+	}
+	assertContainsAll(t, "admin nav Guarda link", html,
+		`href="/watch"`,
+		`target="_blank"`,
+		"Guarda",
+	)
+
+	// /watch and /api/client/v1/login are served on the admin listener using profile auth (no admin Basic auth needed).
+	wResp, err := env.cl.Get(env.adminSrv.URL + "/watch")
+	if err != nil {
+		t.Fatalf("GET /watch on admin listener: %v", err)
+	}
+	wBody, _ := io.ReadAll(wResp.Body)
+	_ = wResp.Body.Close()
+	if wResp.StatusCode != http.StatusOK || !strings.Contains(string(wBody), "/watch/assets/app.js") {
+		t.Fatalf("GET /watch on admin = %d len=%d", wResp.StatusCode, len(wBody))
+	}
+
+	loginResp, err := env.cl.Post(env.adminSrv.URL+"/api/client/v1/login", "application/json", strings.NewReader(`{"username":"salotto","password":"salotto-secret"}`))
+	if err != nil {
+		t.Fatalf("POST /api/client/v1/login on admin: %v", err)
+	}
+	_ = loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/client/v1/login on admin = %d, want 200", loginResp.StatusCode)
 	}
 }

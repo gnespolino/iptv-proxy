@@ -239,3 +239,42 @@ func (pc ProfileCategories) Allows(id int64) bool {
 	}
 	return !pc.IDs[id]
 }
+
+// QualityTier represents the resolution tier of a live channel source.
+type QualityTier string
+
+// Known live channel quality tiers.
+const (
+	Quality4K      QualityTier = "4k"
+	QualityFHD     QualityTier = "fhd"
+	QualityHD      QualityTier = "hd"
+	QualitySD      QualityTier = "sd"
+	QualityUnknown QualityTier = ""
+)
+
+// DedupSettings holds global live channel deduplication settings.
+type DedupSettings struct {
+	Enabled        bool
+	MergeQualities bool
+	Prefer4K       bool
+}
+
+// ChannelGroup represents a deduplicated group of live channel sources.
+type ChannelGroup struct {
+	ID              int64
+	CanonKey        string
+	PrimaryStreamID int64
+	Manual          bool
+	Members         []ChannelGroupMember
+}
+
+// ChannelGroupMember describes one live stream belonging to a ChannelGroup.
+type ChannelGroupMember struct {
+	StreamID    int64
+	ListID      ListID
+	StreamName  string
+	ListName    string
+	Quality     QualityTier
+	Priority    int
+	ManualOrder bool
+}

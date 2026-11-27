@@ -326,3 +326,60 @@ func TestConcurrentObserverCallsAndNoHighCardinalityLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestFailoverMetricAndPerSourceHealth(t *testing.T) {
+	st := openTestStore(t)
+	s1 := seedStream(t, st, "ListA", "Sky Sport F1 Primary")
+	s2 := seedStream(t, st, "ListB", "Sky Sport F1 Backup")
+
+	base := time.Date(2026, 11, 27, 14, 0, 0, 0, time.UTC)
+	now := base
+	reg := prometheus.NewRegistry()
+	rec := NewRecorder(st, reg, func() time.Time { return now })
+
+	// Source 1 starts, stalls for 9s, and fails over to Source 2.
+	rec.SessionStarted(s1)
+	now = base.Add(9 * time.Second)
+	rec.SessionEnded(s1, "failover")
+	rec.Failover(s1, s1, s2, "upstream stalled")
+
+	// Source 2 streams smoothly for 60s.
+	rec.SessionStarted(s2)
+	for sec := 0; sec < 60; sec++ {
+		at := base.Add(time.Duration(9+sec) * time.Second)
+		now = at
+		rec.UpstreamBytes(s2, 32768, at)
+	}
+	now = base.Add(69 * time.Second)
+	rec.SessionEnded(s2, "linger")
+
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	var gotFailovers float64
+	foundMetric := false
+	for _, mf := range mfs {
+		if mf.GetName() == "iptvp_live_failovers_total" {
+			foundMetric = true
+			gotFailovers = mf.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	if !foundMetric || gotFailovers != 1 {
+		t.Fatalf("iptvp_live_failovers_total = %v (found=%v), want 1", gotFailovers, foundMetric)
+	}
+
+	summary, err := rec.Summary(context.Background(), base.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("Summary: %v", err)
+	}
+	if len(summary) != 2 {
+		t.Fatalf("Summary len = %d, want 2 (separate health per source)", len(summary))
+	}
+	if summary[0].StreamID != s1 || summary[0].Score != ScorePoor {
+		t.Errorf("summary[0] = %+v, want s1 (%d) poor", summary[0], s1)
+	}
+	if summary[1].StreamID != s2 || summary[1].Score != ScoreOK {
+		t.Errorf("summary[1] = %+v, want s2 (%d) ok", summary[1], s2)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
+	"github.com/gnespolino/iptv-proxy/internal/dedup"
 	"github.com/gnespolino/iptv-proxy/internal/store"
 	"github.com/gnespolino/iptv-proxy/internal/upstream"
 )
@@ -157,6 +158,31 @@ func (h *handler) account(w http.ResponseWriter, r *http.Request, sc scope) {
 	})
 }
 
+func (h *handler) liveDedupView(ctx context.Context, sc scope, preloaded []catalog.Stream) (dedup.ProfileView, bool, error) {
+	ds, err := h.d.Store.GetDedupSettings(ctx)
+	if err != nil || !ds.Enabled {
+		return dedup.ProfileView{}, false, err
+	}
+	groups, err := h.d.Store.DedupGroups(ctx)
+	if err != nil || len(groups) == 0 {
+		return dedup.ProfileView{}, false, err
+	}
+	all := preloaded
+	if all == nil {
+		all, err = h.d.Store.Streams(ctx, store.StreamFilter{ListIDs: sc.ids, Kind: catalog.KindLive})
+		if err != nil {
+			return dedup.ProfileView{}, false, err
+		}
+	}
+	visible := make([]catalog.Stream, 0, len(all))
+	for _, s := range all {
+		if sc.allowCat(s.CategoryID) {
+			visible = append(visible, s)
+		}
+	}
+	return dedup.BuildProfileView(groups, visible, nil), true, nil
+}
+
 func (h *handler) hasFavorites(ctx context.Context, sc scope, kind catalog.Kind) bool {
 	if kind == catalog.KindSeries {
 		s, err := h.d.Store.SeriesList(ctx, store.SeriesFilter{ListIDs: sc.ids, FavoritesOnly: true})
@@ -166,6 +192,11 @@ func (h *handler) hasFavorites(ctx context.Context, sc scope, kind catalog.Kind)
 			}
 		}
 		return false
+	}
+	if kind == catalog.KindLive {
+		if pv, ok, err := h.liveDedupView(ctx, sc, nil); err == nil && ok && len(pv.RepFavorites) > 0 {
+			return true
+		}
 	}
 	s, err := h.d.Store.Streams(ctx, store.StreamFilter{ListIDs: sc.ids, Kind: kind, FavoritesOnly: true})
 	for _, x := range s {
@@ -271,17 +302,58 @@ func (h *handler) streams(w http.ResponseWriter, r *http.Request, sc scope, kind
 		writeJSON(w, r, []any{})
 		return
 	}
-	items, err := h.d.Store.Streams(r.Context(), f)
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+
+	ctx := r.Context()
+	var (
+		items     []catalog.Stream
+		pv        dedup.ProfileView
+		dedupLive bool
+		err       error
+	)
+	if kind == catalog.KindLive {
+		ds, derr := h.d.Store.GetDedupSettings(ctx)
+		if derr != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if ds.Enabled {
+			items, err = h.d.Store.Streams(ctx, store.StreamFilter{ListIDs: sc.ids, Kind: catalog.KindLive})
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			pv, dedupLive, err = h.liveDedupView(ctx, sc, items)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+		}
 	}
+	if items == nil {
+		items, err = h.d.Store.Streams(ctx, f)
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+	}
+
 	arr := newJSONArray(w, r)
 	defer arr.finish()
 	n := 0
 	for _, s := range items {
 		if !sc.allowCat(s.CategoryID) {
 			continue
+		}
+		if dedupLive {
+			if pv.Suppressed[s.ID] {
+				continue
+			}
+			if f.FavoritesOnly && !s.Favorite && !pv.RepFavorites[s.ID] {
+				continue
+			}
+			if f.CategoryID != 0 && s.CategoryID != f.CategoryID {
+				continue
+			}
 		}
 		n++
 		o := decodeObj(scrub(s.Extra, sc.lists[s.ListID]))

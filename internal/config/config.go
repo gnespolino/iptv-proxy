@@ -34,6 +34,7 @@ type Config struct {
 	BootstrapListURL  string        // IPTVP_BOOTSTRAP_LIST_URL, optional get.php or Xtream base URL
 	BootstrapProfiles string        // IPTVP_BOOTSTRAP_PROFILES, optional comma-separated name:username:password
 	PublicURL         string        // IPTVP_PUBLIC_URL, optional: how the TVs reach the stream listener, e.g. http://192.168.1.10:8095
+	PlayerURL         string        // IPTVP_PLAYER_URL, optional: override URL for the "Guarda" link in the admin panel (default "/watch")
 	LogFormat         string        // IPTVP_LOG_FORMAT: "text" | "json", default "text"
 	LogLevel          slog.Level    // IPTVP_LOG_LEVEL: debug|info|warn|error, default info
 }
@@ -168,6 +169,18 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("IPTVP_PUBLIC_URL must be a valid http or https URL")
 		}
 		cfg.PublicURL = v
+	}
+
+	if v := strings.TrimSpace(getenv("IPTVP_PLAYER_URL")); v != "" {
+		if strings.HasPrefix(v, "/") {
+			cfg.PlayerURL = v
+		} else {
+			u, err := url.Parse(v)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return Config{}, fmt.Errorf("IPTVP_PLAYER_URL must be a relative path or a valid http/https URL")
+			}
+			cfg.PlayerURL = strings.TrimRight(v, "/")
+		}
 	}
 
 	if v := strings.TrimSpace(getenv("IPTVP_LOG_FORMAT")); v != "" {

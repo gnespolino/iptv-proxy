@@ -20,9 +20,11 @@ import (
 
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
 	"github.com/gnespolino/iptv-proxy/internal/config"
+	"github.com/gnespolino/iptv-proxy/internal/dedup"
 	"github.com/gnespolino/iptv-proxy/internal/epg"
 	"github.com/gnespolino/iptv-proxy/internal/health"
 	"github.com/gnespolino/iptv-proxy/internal/live"
+	"github.com/gnespolino/iptv-proxy/internal/player"
 	"github.com/gnespolino/iptv-proxy/internal/slots"
 	"github.com/gnespolino/iptv-proxy/internal/store"
 	catalogsync "github.com/gnespolino/iptv-proxy/internal/sync"
@@ -43,11 +45,13 @@ type Components struct {
 	VOD             xtream.VODServer
 	VODCache        *vod.Cache
 	Sync            *catalogsync.Syncer
+	Dedup           *dedup.Rebuilder
 	EPG             xtream.EPG
 	EPGRefresher    *epg.Refresher
 	Health          *health.Recorder
 	MetricsRegistry *prometheus.Registry
 	Upstream        func(l catalog.List) *upstream.Client
+	Player          http.Handler
 }
 
 // vodFirst frees the client's own live sessions before serving a film or an episode: with a single upstream
@@ -99,6 +103,40 @@ func (c *clients) get(l catalog.List) *upstream.Client {
 type liveOpener struct {
 	st *store.Store
 	up func(l catalog.List) *upstream.Client
+}
+
+type liveSourceResolver struct {
+	st *store.Store
+}
+
+func (r liveSourceResolver) Sources(ctx context.Context, primary catalog.Stream, capable4K bool) []catalog.Stream {
+	ds, err := r.st.GetDedupSettings(ctx)
+	if err != nil || !ds.Enabled {
+		return []catalog.Stream{primary}
+	}
+	grp, err := r.st.GroupForStream(ctx, primary.ID)
+	if err != nil || grp == nil || len(grp.Members) == 0 {
+		return []catalog.Stream{primary}
+	}
+	lists, err := r.st.Lists(ctx)
+	if err != nil {
+		return []catalog.Stream{primary}
+	}
+	enabledList := make(map[catalog.ListID]bool, len(lists))
+	for _, l := range lists {
+		if l.Enabled {
+			enabledList[l.ID] = true
+		}
+	}
+	activeByID := make(map[int64]catalog.Stream, len(grp.Members))
+	for _, m := range grp.Members {
+		st, err := r.st.GetStream(ctx, m.StreamID)
+		if err != nil || st.RemovedAt != nil || st.Kind != catalog.KindLive || !enabledList[st.ListID] {
+			continue
+		}
+		activeByID[st.ID] = st
+	}
+	return dedup.OrderCandidates(primary, grp, activeByID, ds, capable4K)
 }
 
 func (o liveOpener) Open(ctx context.Context, s catalog.Stream) (io.ReadCloser, error) {
@@ -221,9 +259,12 @@ func Build(ctx context.Context, cfg config.Config, lg *slog.Logger) (*Components
 	)
 	rec := health.NewRecorder(st, reg, nil)
 
+	rebuilder := dedup.NewRebuilder(st, lg.With("component", "dedup"))
+
 	eng := live.New(live.Options{
-		Arbiter: arb,
-		Opener:  liveOpener{st: st, up: up},
+		Arbiter:  arb,
+		Opener:   liveOpener{st: st, up: up},
+		Resolver: liveSourceResolver{st: st},
 		DelayFunc: func(id int64) time.Duration {
 			cs, err := st.ChannelSettings(context.Background(), id)
 			if err != nil || cs.Delay == nil {
@@ -275,28 +316,51 @@ func Build(ctx context.Context, cfg config.Config, lg *slog.Logger) (*Components
 		Sync:    syncer,
 		EPG:     epgRefresher,
 	})
+	vodSrv := vodFirst{live: eng, next: vodMetricsServer{inner: vod.NewServer(vodCache), cache: vodCache, rec: rec}}
+	playerHandler := player.NewHandler(player.Deps{
+		Store:     st,
+		Live:      eng,
+		VOD:       vodSrv,
+		Sync:      syncer,
+		EPG:       epgRefresher,
+		Arbiter:   arb,
+		Logger:    lg.With("component", "player"),
+		PublicURL: cfg.PublicURL,
+	})
 	return &Components{
 		Config:          cfg,
 		Logger:          lg,
 		Store:           st,
 		Arbiter:         arb,
 		Live:            eng,
-		VOD:             vodFirst{live: eng, next: vodMetricsServer{inner: vod.NewServer(vodCache), cache: vodCache, rec: rec}},
+		VOD:             vodSrv,
 		VODCache:        vodCache,
 		Sync:            syncer,
+		Dedup:           rebuilder,
 		EPG:             epgRefresher,
 		EPGRefresher:    epgRefresher,
 		Health:          rec,
 		MetricsRegistry: reg,
 		Upstream:        up,
+		Player:          playerHandler,
 	}, nil
 }
 
-// StreamHandler is the client-facing handler (Xtream API + streams + /healthz).
+// StreamHandler is the client-facing handler (Xtream API + streams + /watch + /api/client/v1/* + /healthz).
 func (c *Components) StreamHandler() http.Handler {
-	return xtream.NewHandler(xtream.Deps{
+	xt := xtream.NewHandler(xtream.Deps{
 		Store: c.Store, Live: c.Live, VOD: c.VOD, Sync: c.Sync, EPG: c.EPG,
 		Upstream: c.Upstream, Arbiter: c.Arbiter, Logger: c.Logger.With("component", "xtream"),
+	})
+	if c.Player == nil {
+		return xt
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if player.MatchPath(r.URL.Path) {
+			c.Player.ServeHTTP(w, r)
+			return
+		}
+		xt.ServeHTTP(w, r)
 	})
 }
 

@@ -69,6 +69,7 @@ func (u *uiHandler) handleDashboardPage(w http.ResponseWriter, r *http.Request) 
 			Title:     "In onda",
 			Nav:       "dashboard",
 			Version:   u.version,
+			PlayerURL: u.playerURL,
 			StartedAt: u.startedAt,
 			Uptime:    time.Since(u.startedAt),
 		},

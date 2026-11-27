@@ -1056,3 +1056,164 @@ func TestM3UListAdminValidationAndRedaction(t *testing.T) {
 		t.Fatalf("M3U account response = %v", acct)
 	}
 }
+
+func TestDedupAdminAPI(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	// 1. Default settings.
+	resp, body := env.do(http.MethodGet, "/api/v1/dedup/settings", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/dedup/settings = %d: %s", resp.StatusCode, body)
+	}
+	ds := decodeJSON[map[string]bool](t, body)
+	if ds["enabled"] || !ds["merge_qualities"] || ds["prefer_4k"] {
+		t.Fatalf("unexpected default dedup settings: %v", ds)
+	}
+
+	// 2. PUT settings: merge_qualities=true + prefer_4k=true, then merge_qualities=false forces prefer_4k=false.
+	resp, body = env.do(http.MethodPut, "/api/v1/dedup/settings", map[string]any{
+		"enabled":         true,
+		"merge_qualities": true,
+		"prefer_4k":       true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/dedup/settings = %d: %s", resp.StatusCode, body)
+	}
+	ds = decodeJSON[map[string]bool](t, body)
+	if !ds["enabled"] || !ds["merge_qualities"] || !ds["prefer_4k"] {
+		t.Fatalf("expected all true, got %v", ds)
+	}
+
+	resp, body = env.do(http.MethodPut, "/api/v1/dedup/settings", map[string]any{
+		"enabled":         true,
+		"merge_qualities": false,
+		"prefer_4k":       true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/dedup/settings (merge=false) = %d: %s", resp.StatusCode, body)
+	}
+	ds = decodeJSON[map[string]bool](t, body)
+	if !ds["enabled"] || ds["merge_qualities"] || ds["prefer_4k"] {
+		t.Fatalf("expected prefer_4k forced false when merge_qualities=false, got %v", ds)
+	}
+
+	// Restore merge_qualities=true and seed a second list with duplicate live channels.
+	resp, _ = env.do(http.MethodPut, "/api/v1/dedup/settings", map[string]any{
+		"enabled":         true,
+		"merge_qualities": true,
+		"prefer_4k":       false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT restore settings = %d", resp.StatusCode)
+	}
+
+	l2, err := env.c.Store.CreateList(ctx, catalog.List{
+		Name: "BackupList", Kind: catalog.ListM3U, PlaylistURL: "http://b.invalid/p.m3u", MaxConns: 1, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.c.Store.ApplySnapshot(ctx, l2, catalog.Snapshot{
+		Streams: []catalog.SnapStream{
+			{Kind: catalog.KindLive, UpstreamID: "b1", Name: "IT | Sky Sport F1 FHD", SourceURL: "http://b.invalid/1.ts"},
+			{Kind: catalog.KindLive, UpstreamID: "b2", Name: "Sky Sport F1 [Backup]", SourceURL: "http://b.invalid/2.ts"},
+			{Kind: catalog.KindLive, UpstreamID: "b3", Name: "Canale Manuale Extra", SourceURL: "http://b.invalid/3.ts"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. POST /api/v1/dedup/rebuild and GET /api/v1/dedup/groups?q=...
+	resp, body = env.do(http.MethodPost, "/api/v1/dedup/rebuild", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/dedup/rebuild = %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = env.do(http.MethodGet, "/api/v1/dedup/groups?q=Sky%20Sport%20F1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/dedup/groups = %d: %s", resp.StatusCode, body)
+	}
+	type memberResp struct {
+		StreamID    int64  `json:"stream_id"`
+		StreamName  string `json:"stream_name"`
+		ListName    string `json:"list_name"`
+		Quality     string `json:"quality"`
+		ManualOrder bool   `json:"manual_order"`
+	}
+	type groupResp struct {
+		ID              int64        `json:"id"`
+		CanonKey        string       `json:"canon_key"`
+		PrimaryStreamID int64        `json:"primary_stream_id"`
+		Manual          bool         `json:"manual"`
+		Members         []memberResp `json:"members"`
+	}
+	groups := decodeJSON[[]groupResp](t, body)
+	if len(groups) != 1 || len(groups[0].Members) != 3 {
+		t.Fatalf("expected 1 Sky Sport F1 group with 3 members, got %+v", groups)
+	}
+	gid := groups[0].ID
+
+	// 4. Reorder group members via PUT /api/v1/dedup/groups/{id}/order.
+	rev := []int64{groups[0].Members[2].StreamID, groups[0].Members[1].StreamID, groups[0].Members[0].StreamID}
+	resp, body = env.do(http.MethodPut, fmt.Sprintf("/api/v1/dedup/groups/%d/order", gid), map[string]any{
+		"stream_ids": rev,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT order = %d: %s", resp.StatusCode, body)
+	}
+	reordered := decodeJSON[groupResp](t, body)
+	if reordered.PrimaryStreamID != rev[0] || !reordered.Members[0].ManualOrder {
+		t.Fatalf("unexpected reordered group: %+v", reordered)
+	}
+
+	// 5. Split member via DELETE /api/v1/dedup/groups/{id}/members/{stream_id}, verify excluded, then clear exclusion.
+	splitStream := rev[2]
+	resp, body = env.do(http.MethodDelete, fmt.Sprintf("/api/v1/dedup/groups/%d/members/%d", gid, splitStream), nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE member = %d: %s", resp.StatusCode, body)
+	}
+	env.do(http.MethodPost, "/api/v1/dedup/rebuild", nil)
+	_, body = env.do(http.MethodGet, "/api/v1/dedup/groups?q=Sky%20Sport%20F1", nil)
+	afterSplit := decodeJSON[[]groupResp](t, body)
+	if len(afterSplit) != 1 || len(afterSplit[0].Members) != 2 {
+		t.Fatalf("expected 2 members while excluded, got %+v", afterSplit)
+	}
+
+	resp, body = env.do(http.MethodDelete, fmt.Sprintf("/api/v1/dedup/exclusions/%d", splitStream), nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE exclusion = %d: %s", resp.StatusCode, body)
+	}
+	env.do(http.MethodPost, "/api/v1/dedup/rebuild", nil)
+	_, body = env.do(http.MethodGet, "/api/v1/dedup/groups?q=Sky%20Sport%20F1", nil)
+	afterUnexclude := decodeJSON[[]groupResp](t, body)
+	if len(afterUnexclude) != 1 || len(afterUnexclude[0].Members) != 3 {
+		t.Fatalf("expected 3 members after clearing exclusion, got %+v", afterUnexclude)
+	}
+
+	// 6. Manual merge via POST /api/v1/dedup/groups/merge.
+	allLive, err := env.c.Store.Streams(ctx, store.StreamFilter{Kind: catalog.KindLive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rai1ID, extraID int64
+	for _, s := range allLive {
+		if s.Name == "Rai 1 HD" {
+			rai1ID = s.ID
+		}
+		if s.Name == "Canale Manuale Extra" {
+			extraID = s.ID
+		}
+	}
+	resp, body = env.do(http.MethodPost, "/api/v1/dedup/groups/merge", map[string]any{
+		"primary_stream_id": rai1ID,
+		"stream_ids":        []int64{rai1ID, extraID},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST merge = %d: %s", resp.StatusCode, body)
+	}
+	mergedGrp := decodeJSON[groupResp](t, body)
+	if !mergedGrp.Manual || mergedGrp.PrimaryStreamID != rai1ID || len(mergedGrp.Members) != 2 {
+		t.Fatalf("unexpected merged manual group: %+v", mergedGrp)
+	}
+}

@@ -44,10 +44,14 @@ type liveSessionDTO struct {
 	StreamID             int64           `json:"stream_id"`
 	Name                 string          `json:"name"`
 	ListID               catalog.ListID  `json:"list_id"`
+	ActiveStreamID       int64           `json:"active_stream_id"`
+	ActiveStreamName     string          `json:"active_stream_name"`
+	ActiveListID         catalog.ListID  `json:"active_list_id"`
 	Since                time.Time       `json:"since"`
 	Subscribers          []liveClientDTO `json:"subscribers"`
 	BufferedAheadSeconds float64         `json:"buffered_ahead_seconds"`
 	Reconnects           int             `json:"reconnects"`
+	Failovers            int             `json:"failovers"`
 	State                string          `json:"state"`
 }
 
@@ -64,10 +68,14 @@ func toLiveSessionDTO(s live.SessionInfo) liveSessionDTO {
 		StreamID:             s.StreamID,
 		Name:                 s.Name,
 		ListID:               s.ListID,
+		ActiveStreamID:       s.ActiveStreamID,
+		ActiveStreamName:     s.ActiveStreamName,
+		ActiveListID:         s.ActiveListID,
 		Since:                s.Since.UTC(),
 		Subscribers:          subs,
 		BufferedAheadSeconds: s.BufferedAhead.Seconds(),
 		Reconnects:           s.Reconnects,
+		Failovers:            s.Failovers,
 		State:                s.State,
 	}
 }

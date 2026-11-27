@@ -5,8 +5,56 @@
 
   var player = null;      // mpegts.js player for live channels
   var current = null;     // {kind, id, name}
+  var VIEW_KEY = "iptvp.catalog.view";
 
   function $(id) { return document.getElementById(id); }
+
+  function readSavedView() {
+    try {
+      var v = localStorage.getItem(VIEW_KEY);
+      if (v === "grid" || v === "list") return v;
+    } catch (e) { /* ignore */ }
+    return "";
+  }
+
+  function saveView(view) {
+    try { localStorage.setItem(VIEW_KEY, view); } catch (e) { /* ignore */ }
+  }
+
+  function getCatalogView() {
+    var saved = readSavedView();
+    if (saved) return saved;
+    var input = $("cat-view");
+    if (input && (input.value === "grid" || input.value === "list")) return input.value;
+    return "list";
+  }
+
+  function applyCatalogView(view) {
+    var v = view === "grid" ? "grid" : "list";
+    ["catalog-items-list", "catalog-search-list"].forEach(function (id) {
+      var list = $(id);
+      if (list) list.classList.toggle("is-grid", v === "grid");
+    });
+    var input = $("cat-view");
+    if (input) input.value = v;
+    document.querySelectorAll("[data-view-set]").forEach(function (btn) {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-view-set") === v ? "true" : "false");
+    });
+  }
+
+  function initCatalogView() {
+    var urlView = new URLSearchParams(window.location.search).get("view");
+    if (urlView === "grid" || urlView === "list") saveView(urlView);
+    applyCatalogView(getCatalogView());
+  }
+
+  function syncRowExpanded(row) {
+    if (!row) return;
+    var edit = row.querySelector(".item-edit");
+    var detail = row.querySelector('[id^="series-detail-"]');
+    var expanded = Boolean((edit && !edit.hidden) || (detail && !detail.hidden && detail.childElementCount > 0));
+    row.classList.toggle("is-expanded", expanded);
+  }
 
   function status(text, cls) {
     var el = $("monitor-status");
@@ -132,6 +180,52 @@
       play(b.getAttribute("data-play"), b.getAttribute("data-id"), b.getAttribute("data-name"));
       return;
     }
+    var viewBtn = ev.target.closest("[data-view-set]");
+    if (viewBtn) {
+      ev.preventDefault();
+      var chosen = viewBtn.getAttribute("data-view-set") === "grid" ? "grid" : "list";
+      saveView(chosen);
+      applyCatalogView(chosen);
+      return;
+    }
+    var editBtn = ev.target.closest("[data-edit-toggle]");
+    if (editBtn) {
+      ev.preventDefault();
+      var editEl = $(editBtn.getAttribute("data-edit-toggle"));
+      if (editEl) {
+        editEl.hidden = !editEl.hidden;
+        editBtn.setAttribute("aria-expanded", editEl.hidden ? "false" : "true");
+        syncRowExpanded(editBtn.closest(".item-row"));
+      }
+      return;
+    }
+    var epBtn = ev.target.closest("[data-series-toggle]");
+    if (epBtn) {
+      var sid = epBtn.getAttribute("data-series-toggle");
+      var epRow = epBtn.closest(".item-row");
+      var detail = (epRow && epRow.querySelector("#series-detail-" + sid)) || $("series-detail-" + sid);
+      if (detail && detail.childElementCount > 0) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var willOpen = detail.hidden;
+        detail.hidden = !willOpen;
+        epBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+        syncRowExpanded(epRow);
+      }
+      return;
+    }
+    var closeBtn = ev.target.closest("[data-series-close]");
+    if (closeBtn) {
+      ev.preventDefault();
+      var csid = closeBtn.getAttribute("data-series-close");
+      var crow = closeBtn.closest(".item-row");
+      var cdetail = (crow && crow.querySelector("#series-detail-" + csid)) || $("series-detail-" + csid);
+      if (cdetail) cdetail.hidden = true;
+      var ctoggle = (crow && crow.querySelector("[data-series-toggle]")) || document.querySelector('[data-series-toggle="' + csid + '"]');
+      if (ctoggle) ctoggle.setAttribute("aria-expanded", "false");
+      syncRowExpanded(crow);
+      return;
+    }
     if (ev.target.closest("#monitor-stop")) { stop(); }
     var copy = ev.target.closest("[data-copy-link]");
     if (copy) {
@@ -196,7 +290,7 @@
     var img = ev.target;
     if (!(img instanceof HTMLImageElement) || !img.classList.contains("item-logo")) return;
     var ph = document.createElement("span");
-    ph.className = "item-logo-placeholder";
+    ph.className = "item-logo-placeholder" + (img.classList.contains("poster") ? " poster" : "");
     ph.setAttribute("aria-hidden", "true");
     var row = img.closest(".item-row");
     var name = row && row.querySelector(".item-name");
@@ -210,8 +304,24 @@
     var mon = $("monitor"), target = ev.detail && ev.detail.target;
     if (mon && target && target !== mon && target.contains(mon)) document.body.appendChild(mon);
   });
-  document.addEventListener("htmx:afterSwap", function () { markPlaying(); placeMonitor(); });
+  document.addEventListener("htmx:afterSwap", function (ev) {
+    var target = ev.detail && ev.detail.target;
+    if (target && target.id && target.id.indexOf("series-detail-") === 0) {
+      target.hidden = false;
+      var sid = target.id.slice("series-detail-".length);
+      var row = target.closest(".item-row");
+      var toggle = (row && row.querySelector("[data-series-toggle]")) || document.querySelector('[data-series-toggle="' + sid + '"]');
+      if (toggle) toggle.setAttribute("aria-expanded", "true");
+      syncRowExpanded(row);
+    }
+    applyCatalogView(getCatalogView());
+    markPlaying();
+    placeMonitor();
+  });
   window.addEventListener("resize", placeMonitor);
-  document.addEventListener("DOMContentLoaded", placeMonitor);
+  document.addEventListener("DOMContentLoaded", function () {
+    initCatalogView();
+    placeMonitor();
+  });
   window.iptvPlay = play;
 })();

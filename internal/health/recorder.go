@@ -41,7 +41,10 @@ const (
 	unstableZeroSecondsPct = 20.0
 )
 
-var _ live.Observer = (*Recorder)(nil)
+var (
+	_ live.Observer         = (*Recorder)(nil)
+	_ live.FailoverObserver = (*Recorder)(nil)
+)
 
 // ChannelHealth summarizes observed stream quality for a single channel over a time window.
 type ChannelHealth struct {
@@ -107,6 +110,7 @@ type Recorder struct {
 	// Prometheus counters updated directly from observer/VOD hooks.
 	upstreamBytes    *prometheus.CounterVec
 	liveReconnects   *prometheus.CounterVec
+	liveFailovers    prometheus.Counter
 	liveZeroSeconds  *prometheus.CounterVec
 	vodHits          prometheus.Counter
 	vodUpstreamBytes prometheus.Counter
@@ -135,6 +139,10 @@ func NewRecorder(st *store.Store, reg prometheus.Registerer, now func() time.Tim
 			Name: "iptvp_live_reconnects_total",
 			Help: "Total live upstream reconnects.",
 		}, []string{"list"}),
+		liveFailovers: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "iptvp_live_failovers_total",
+			Help: "Total automatic source failovers across live sessions.",
+		}),
 		liveZeroSeconds: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "iptvp_live_zero_seconds_total",
 			Help: "Total 1-second windows with zero upstream bytes received during live sessions.",
@@ -152,6 +160,7 @@ func NewRecorder(st *store.Store, reg prometheus.Registerer, now func() time.Tim
 		reg.MustRegister(
 			r.upstreamBytes,
 			r.liveReconnects,
+			r.liveFailovers,
 			r.liveZeroSeconds,
 			r.vodHits,
 			r.vodUpstreamBytes,
@@ -167,6 +176,15 @@ func (r *Recorder) SessionStarted(streamID int64) {
 	now := r.now()
 
 	r.mu.Lock()
+	var prev *activeSession
+	var prevRec sessionRecord
+	var prevZero int64
+	var prevLbl string
+	if existing := r.sessions[streamID]; existing != nil {
+		prev = existing
+		prevRec, prevZero = existing.snapshotLocked(now)
+		prevLbl = existing.listLabel
+	}
 	r.sessions[streamID] = &activeSession{
 		streamID:     streamID,
 		listLabel:    listLabel,
@@ -175,10 +193,24 @@ func (r *Recorder) SessionStarted(streamID int64) {
 	}
 	r.mu.Unlock()
 
+	if prev != nil {
+		if prevZero > 0 {
+			r.liveZeroSeconds.WithLabelValues(prevLbl).Add(float64(prevZero))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), persistTimeout)
+		_ = r.persistSession(ctx, prev, prevRec, true)
+		cancel()
+	}
+
 	// Initialize per-list counter series so they appear in /metrics even when zero.
 	r.upstreamBytes.WithLabelValues(listLabel)
 	r.liveReconnects.WithLabelValues(listLabel)
 	r.liveZeroSeconds.WithLabelValues(listLabel)
+}
+
+// Failover implements live.FailoverObserver.
+func (r *Recorder) Failover(_, _, _ int64, _ string) {
+	r.liveFailovers.Inc()
 }
 
 // UpstreamBytes implements live.Observer.

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gnespolino/iptv-proxy/internal/catalog"
+	"github.com/gnespolino/iptv-proxy/internal/dedup"
 	"github.com/gnespolino/iptv-proxy/internal/redact"
 	"github.com/gnespolino/iptv-proxy/internal/slots"
 	"github.com/gnespolino/iptv-proxy/internal/store"
@@ -377,6 +378,13 @@ func (s *Syncer) syncListLocked(ctx context.Context, l catalog.List) error {
 	now := s.now()
 	if err := s.opt.Store.MarkListSynced(ctx, l.ID, now, nil); err != nil {
 		return s.handleFailure(ctx, l, err)
+	}
+
+	if err := dedup.NewRebuilder(s.opt.Store, s.opt.Logger).Rebuild(ctx); err != nil {
+		s.opt.Logger.Warn("failed to rebuild channel dedup groups",
+			slog.Int64("list_id", int64(l.ID)),
+			slog.String("error", redactListError(err, l)),
+		)
 	}
 
 	s.mu.Lock()
